@@ -36,6 +36,8 @@ pub struct Item {
     pub toggle: Option<bool>,
     pub title: String,
     pub value: String,
+    /// A short explanation to draw under the title. Empty for none.
+    pub help: String,
     pub section: String,
     pub enabled: bool,
     pub(super) adjustable: bool,
@@ -48,6 +50,7 @@ impl Item {
             toggle: None,
             title: clean(title, 256, false),
             value: String::new(),
+            help: String::new(),
             section: String::new(),
             enabled: true,
             adjustable: false,
@@ -158,6 +161,12 @@ pub struct View<'a> {
 }
 
 impl Menu {
+    /// Confirm opens the number pad here instead of stepping the slider.
+    pub fn types_value(&self) -> bool {
+        !self.caps.desktop
+            && self.modal.is_none()
+            && matches!(self.focused_field(), Some(Field::PanX | Field::PanY))
+    }
     /// Physical A/B/X/Y labels for confirm, back, delete, and edit.
     /// UI swaps in a draft become active only after dismissal.
     pub fn buttons(&self) -> [&'static str; 4] {

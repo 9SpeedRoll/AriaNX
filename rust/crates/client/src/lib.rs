@@ -2,6 +2,7 @@
 pub mod about;
 pub mod address;
 pub mod art;
+mod benchmarks;
 #[cfg(any(
     test,
     all(
@@ -25,6 +26,8 @@ mod display_recovery;
 #[cfg(all(target_os = "horizon", target_arch = "aarch64"))]
 #[path = "../../../switch/entropy.rs"]
 mod entropy;
+#[cfg(any(test, target_os = "horizon", feature = "stream-hud"))]
+mod hitches;
 pub mod hosts;
 #[cfg(any(test, feature = "stream-hud"))]
 pub mod hud;

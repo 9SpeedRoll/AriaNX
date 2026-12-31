@@ -28,7 +28,7 @@ fn menu() -> Overlay {
 fn frame_pacing_cycles_all_presets_in_session() {
     use artemis_video::pacing::Pacing;
     let mut m = menu();
-    m.select_tab(Page::Options);
+    m.select_tab(Page::Performance);
     for (label, mode) in [
         ("Smooth", Pacing::Adaptive),
         ("Extreme", Pacing::Extreme),
@@ -58,29 +58,25 @@ fn actions(m: &Overlay) -> Vec<Action> {
 fn quick_pointer_mode_is_live_and_not_repeated_under_options() {
     let mut m = menu();
     m.press(Down);
-    m.press(Down);
     assert_eq!(m.focused(), Some(Pointer));
     assert_eq!(m.press(A), [Effect::ReleaseInput, Effect::Changed(Pointer)]);
-    assert_eq!(m.rows()[2].detail, "Touchscreen");
+    assert_eq!(m.rows()[1].detail, "Touchscreen");
     m.select_tab(Page::Options);
     assert!(!actions(&m).contains(&Pointer));
     m.select_tab(Page::Quick);
-    m.press(Down);
     m.press(Down);
     assert_eq!(
         m.press(Right),
         [Effect::ReleaseInput, Effect::Changed(Pointer)]
     );
     m.select_tab(Page::Quick);
-    assert_eq!(m.rows()[2].detail, "Direct mouse");
+    assert_eq!(m.rows()[1].detail, "Direct mouse");
 }
 
 #[test]
 fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
     use PointerMode::*;
     let mut m = menu();
-    m.press(Down);
-    m.press(Down);
     assert_eq!(m.live().profile.pointer_mode, NaturalTrackpad);
     for (label, mode, option) in [
         ("Touchpad", NaturalTrackpad, Some(TrackpadGaming)),
@@ -89,7 +85,7 @@ fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
         ("Off", Disabled, None),
     ] {
         assert_eq!(m.live().profile.pointer_mode, mode);
-        assert_eq!(m.rows()[2].detail, label);
+        assert_eq!(m.rows()[1].detail, label);
         m.select_tab(Page::Options);
         m.activate(Open(Page::MouseOptions));
         let advanced = Open(Page::PointerOptions);
@@ -109,7 +105,6 @@ fn pointer_cycle_uses_four_choices_and_only_the_current_advanced_control() {
         }
         m.back();
         m.select_tab(Page::Quick);
-        m.press(Down);
         m.press(Down);
         assert_eq!(
             m.press(Right),
@@ -168,26 +163,25 @@ fn focused_quick_menu_and_live_audio_are_isolated_from_settings() {
         actions(&m),
         [
             Open(Page::Keyboard),
-            Open(Page::Mouse),
             Pointer,
-            Volume,
             Shortcut(artemis_input::close_window(
                 artemis_input::HostDeviceOs::Windows
             )),
+            Volume,
+            Open(Page::Mouse),
             Open(Page::Shortcuts),
             Confirm { quit: false },
-            Open(Page::More)
         ]
     );
-    m.activate(Open(Page::More));
-    assert_eq!(
-        m.activate(Touch),
-        [Effect::ReleaseInput, Effect::Changed(Touch)]
-    );
+    for _ in 0..3 {
+        assert_eq!(
+            m.activate(Pointer),
+            [Effect::ReleaseInput, Effect::Changed(Pointer)]
+        );
+    }
     assert_eq!(m.live().profile.pointer_mode, PointerMode::Disabled);
-    m.activate(Touch);
+    m.activate(Pointer);
     assert_eq!(m.live().profile.pointer_mode, PointerMode::GamingTrackpad);
-    m.back();
     m.slide(Volume, 1.5);
     assert_eq!(m.live().profile.volume, 500);
     m.press(Left);
@@ -301,11 +295,18 @@ fn menu_uses_host_os_for_labels_and_real_timed_key_events() {
 #[test]
 fn commands_obey_permissions_wire_order_and_refresh() {
     let mut m = menu();
-    m.activate(Open(Page::More));
+    m.activate(Open(Page::Shortcuts));
+    m.activate(Open(Page::Commands));
     let restart = m
         .rows()
         .into_iter()
-        .find(|r| r.title == "Restart server")
+        .find(|r| {
+            r.action
+                == Command {
+                    index: 1,
+                    generation: 0,
+                }
+        })
         .unwrap()
         .action;
     assert_eq!(m.activate(restart), [Effect::ServerCommand(1)]);
@@ -332,7 +333,7 @@ fn commands_obey_permissions_wire_order_and_refresh() {
     assert!(m.activate(last).is_empty());
     server.permission = Some(0);
     m.update_server(&server);
-    assert_eq!(m.page(), Page::More);
+    assert_eq!(m.page(), Page::Shortcuts);
     assert!(!actions(&m).contains(&Open(Page::Commands)));
     server.permission = Some(0x100000);
     server.kind = HostKind::Vibeshine;
@@ -481,6 +482,7 @@ fn display_clamps_pan_and_releases_held_input_before_rotation() {
         [Effect::ReleaseInput, Effect::Changed(Rotate)]
     );
     assert_eq!(m.live().rotation as u16, 90);
+    m.activate(Open(Page::ZoomOptions));
     m.slide(Zoom, 1.);
     m.slide(PanX, 1.);
     m.slide(PanY, 0.);
@@ -510,13 +512,14 @@ fn live_strength_and_speed_use_the_same_whole_steps_as_settings() {
         Capabilities::default(),
     );
     overlay.caps.upscaling = true;
-    overlay.select_tab(Page::Options);
+    overlay.select_tab(Page::Display);
     overlay.activate(Open(Page::PictureOptions));
     for (input, expected) in [(0.409, 0.40), (0.53, 0.53), (1., 1.)] {
         overlay.slide(RcasStrength, input);
         assert_eq!(overlay.live().profile.rcas_strength, expected);
     }
     overlay.back();
+    overlay.select_tab(Page::Options);
     overlay.activate(Open(Page::Controllers));
     overlay.slide(Rumble, 0.409);
     assert_eq!(overlay.live().profile.rumble_force, 0.40);
@@ -527,6 +530,7 @@ fn live_strength_and_speed_use_the_same_whole_steps_as_settings() {
     assert_eq!(quick.live().mouse_settings().wheel_percent, 1);
     quick.slide(MouseWheelSpeed, 0.75);
     assert_eq!(quick.live().mouse_settings().wheel_percent, 75);
+    quick.back();
     quick.slide(MouseSpeed, 0.409);
     assert_eq!(quick.live().profile.mouse_speed_multiplier, 40);
     quick.slide(MouseSpeed, 0.53);
@@ -541,7 +545,7 @@ fn live_controls_clear_only_a_conflicting_fsr_preset() {
     let open = || {
         let mut m = Overlay::new(&settings, profile.clone(), &host(), Capabilities::default());
         m.caps.upscaling = true;
-        m.select_tab(Page::Options);
+        m.select_tab(Page::Display);
         m.activate(Open(Page::PictureOptions));
         m
     };
@@ -573,10 +577,11 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     s.global.overlay_system_button = 1;
     s.stream.upscaling_mode = 0;
     let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
-    m.select_tab(Page::Options);
+    m.select_tab(Page::Display);
     m.activate(Open(Page::PictureOptions));
     assert!(m.activate(Upscaling).is_empty());
     m.back();
+    m.select_tab(Page::Options);
     m.activate(Open(Page::Controllers));
     assert!(m.activate(GuideSystem).is_empty());
     m.caps.upscaling = true;
@@ -592,6 +597,7 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     m.set_buttons(MouseButtons, vec![1, 2]);
     assert_eq!(m.live().mouse_buttons, [1, 2]);
     m.back();
+    m.select_tab(Page::Display);
     m.activate(Open(Page::PictureOptions));
     assert!(!actions(&m).contains(&Dithering));
     m.activate(Upscaling);
@@ -602,6 +608,7 @@ fn options_gate_platform_controls_and_skip_conflicting_system_binding() {
     m.slide(DitherStrength, 1.);
     assert_eq!(m.live().profile.dithering_strength, 10.);
     m.back();
+    m.select_tab(Page::Options);
     m.activate(Open(Page::Controllers));
     m.connected = 23;
     assert_eq!(m.activate(Connected), [Effect::ConnectedPlayers(5)]);
@@ -628,9 +635,16 @@ fn performance_without_developer_options_keeps_benchmarks_and_rejects_debug_acti
     let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
     m.caps.benchmark_export = true;
     m.select_tab(Page::Performance);
-    for a in [StartBenchmark, ComparePacing, Results, ShowFps] {
-        assert!(actions(&m).contains(&a));
-    }
+    m.caps.drain_test = true;
+    assert_eq!(
+        actions(&m),
+        [LowLatency, StatsDetail, ShowFps, Open(Page::Benchmark)]
+    );
+    m.activate(Open(Page::Benchmark));
+    assert_eq!(
+        actions(&m),
+        [StartBenchmark, ComparePacing, BenchmarkHistory, Results]
+    );
     for a in [
         Logs,
         Debug,
@@ -648,7 +662,7 @@ fn performance_without_developer_options_keeps_benchmarks_and_rejects_debug_acti
 #[test]
 fn diagnostics_require_video_export_a_capable_frontend_and_60_fps() {
     let mut settings = Settings::default();
-    settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     for (fps, benchmark_export, drain_test) in [
         (30, true, true),
         (120, true, true),
@@ -663,6 +677,7 @@ fn diagnostics_require_video_export_a_capable_frontend_and_60_fps() {
         };
         let mut m = Overlay::new(&settings, settings.stream.clone(), &host(), caps);
         m.select_tab(Page::Performance);
+        m.activate(Open(Page::Benchmark));
         for action in [DrainTest, RecoveryTest] {
             assert!(!actions(&m).contains(&action));
             assert!(m.activate(action).is_empty());
@@ -682,7 +697,7 @@ fn diagnostics_are_one_shot_and_share_the_comparison_cancel_action() {
 
 fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
     let mut settings = Settings::default();
-    settings.global.show_performance_tab = true;
+    settings.global.show_developer_options = true;
     settings.stream.fps = 60;
     let caps = Capabilities {
         benchmark_export: true,
@@ -691,6 +706,7 @@ fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
     };
     let mut m = Overlay::new(&settings, settings.stream.clone(), &host(), caps);
     m.select_tab(Page::Performance);
+    m.activate(Open(Page::Benchmark));
     m.activate(StartBenchmark);
     assert!(m.activate(DrainTest).is_empty());
     assert!(m.activate(RecoveryTest).is_empty());
@@ -701,12 +717,12 @@ fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
     m.comparison_status = ComparisonStatus::Idle;
     let rows = m.rows();
     let compare = rows.iter().position(|r| r.action == ComparePacing).unwrap();
-    assert_eq!(rows[compare + 1].action, DrainTest);
-    assert_eq!(rows[compare + 1].title, "Drain / refill test");
-    assert_eq!(rows[compare + 1].detail, "2m 40s · Skips + repeats");
-    assert_eq!(rows[compare + 2].action, RecoveryTest);
-    assert_eq!(rows[compare + 2].title, "Recovery + phase test");
-    assert_eq!(rows[compare + 2].detail, "2m 40s · May skip frames");
+    assert_eq!(rows[compare + 3].action, DrainTest);
+    assert_eq!(rows[compare + 3].title, "Drain / refill test");
+    assert_eq!(rows[compare + 3].detail, "2m 40s · Skips + repeats");
+    assert_eq!(rows[compare + 4].action, RecoveryTest);
+    assert_eq!(rows[compare + 4].title, "Recovery + phase test");
+    assert_eq!(rows[compare + 4].detail, "2m 40s · May skip frames");
     assert_eq!(rows[compare].detail, "2m 20s");
     let title = rows
         .iter()
@@ -745,6 +761,7 @@ fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
     assert_eq!(m.page(), Page::Performance);
 
     m.comparison_status = ComparisonStatus::DrainSaving;
+    m.activate(Open(Page::Benchmark));
     assert!(m.activate(DrainTest).is_empty());
     assert!(m.activate(RecoveryTest).is_empty());
     let saving = m.rows().into_iter().find(|row| row.title == title).unwrap();
@@ -754,7 +771,7 @@ fn check_diagnostic(action: Action, effect: Effect, cancel_title: &str) {
     assert_eq!(m.comparison_status.detail(), "Diagnostic saved");
     let rows = m.rows();
     assert_eq!(rows[compare].detail, ComparisonStatus::Idle.detail());
-    for row in &rows[compare + 1..=compare + 2] {
+    for row in &rows[compare + 3..=compare + 4] {
         let status = if row.action == action {
             "Saved"
         } else {
@@ -773,13 +790,15 @@ fn displayed_rows_keep_focus_when_actions_change() {
     let mut m = menu();
     m.caps.benchmark_export = true;
     m.select_tab(Page::Performance);
+    m.activate(Open(Page::Benchmark));
     let check = |m: &Overlay, action| {
         let rows = m.rows();
         assert_eq!(m.focused_in(&rows), Some(action));
         assert_eq!(m.focused_in(&rows), m.focused());
     };
     check(&m, StartBenchmark);
-    m.press(Down);
+    m.press(Up);
+    m.press(Up);
     check(&m, BenchmarkHistory);
     let mut rows = m.rows();
     for row in &mut rows {
@@ -798,11 +817,12 @@ fn displayed_rows_keep_focus_when_actions_change() {
 #[test]
 fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     let mut s = Settings::default();
-    s.global.show_performance_tab = true;
     s.global.show_developer_options = true;
     let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
     m.caps.benchmark_export = true;
     m.select_tab(Page::Performance);
+    assert_eq!(m.focused(), Some(LowLatency));
+    m.activate(Open(Page::Benchmark));
     assert_eq!(m.focused(), Some(StartBenchmark));
     m.press(A);
     assert!(m.benchmark.running());
@@ -832,14 +852,16 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     m.activate(ResetBenchmark);
     assert_eq!(m.benchmark.sample_count(), 0);
     m.press(Down);
+    assert_eq!(m.focused(), Some(ComparePacing));
+    m.press(Down);
     assert_eq!(m.focused(), Some(BenchmarkHistory));
     assert_eq!(m.press(A), [Effect::LoadBenchmark { current: false }]);
     m.press(Down);
-    assert_eq!(m.focused(), Some(ComparePacing));
-    m.press(Down);
     assert_eq!(m.focused(), Some(Results));
     assert_eq!(m.press(A), [Effect::LoadResults(0)]);
-    m.press(Down);
+    m.back();
+    assert_eq!(m.focused(), Some(Open(Page::Benchmark)));
+    m.press(Up);
     assert_eq!(m.focused(), Some(ShowFps));
     m.press(A);
     assert!(m.live().show_fps);
@@ -851,6 +873,8 @@ fn performance_skips_read_only_rows_and_gates_benchmark_export() {
     assert_eq!(m.live().fps_position, 0);
     m.press(A);
     assert_eq!(m.live().fps_position, 1);
+    m.press(Down);
+    assert_eq!(m.focused(), Some(Open(Page::Benchmark)));
     m.press(Down);
     assert_eq!(m.focused(), Some(Logs));
     m.press(Down);
@@ -899,6 +923,7 @@ fn disconnect_confirms_only_when_it_also_ends_the_pc_session() {
         if allowed {
             assert!(m.press(A).is_empty());
             assert_eq!(m.page(), Page::ConfirmQuit);
+            // This profile always quits, so start on Cancel.
             assert_eq!(m.focused(), Some(Action::Back));
             m.press(Down);
         }
@@ -917,10 +942,19 @@ fn explicit_quit_is_distinct_from_detaching() {
     m.caps.can_quit = true;
     let quit = Open(Page::ConfirmQuit);
     assert!(actions(&m).contains(&quit));
-    assert!(actions(&m).contains(&Confirm { quit: false }));
     assert!(m.activate(Confirm { quit: true }).is_empty());
     m.activate(quit);
-    assert_eq!(m.focused(), Some(Action::Back));
+    // One more press leaves the game running. Ending it is the last row.
+    assert_eq!(
+        actions(&m),
+        [
+            Confirm { quit: false },
+            Action::Back,
+            Confirm { quit: true }
+        ]
+    );
+    assert_eq!(m.focused(), Some(Confirm { quit: false }));
+    m.press(Down);
     m.press(A);
     assert_eq!(m.page(), Page::Quick);
     assert_eq!(m.focused(), Some(quit));
@@ -967,4 +1001,152 @@ fn controller_battery_rows_distinguish_unavailable_empty_and_charging() {
             .any(|r| r.title == "Battery" && r.detail == label));
         assert!(rows.iter().all(|r| !r.detail.contains("255%")));
     }
+}
+
+#[test]
+fn performance_is_shown_by_default_and_respects_a_saved_choice() {
+    let mut s = Settings::default();
+    let open = |s: &Settings| Overlay::new(s, s.stream.clone(), &host(), Capabilities::default());
+    assert!(open(&s).tabs().contains(&Page::Performance));
+    assert!(!open(&s).live().show_fps);
+    assert!(!open(&s).live().detailed_stats);
+    s.global.show_performance_tab = false;
+    let mut m = open(&s);
+    assert!(!m.tabs().contains(&Page::Performance));
+    // Frame pacing stays reachable without its usual page.
+    m.select_tab(Page::Options);
+    assert!(actions(&m).contains(&LowLatency));
+}
+
+#[test]
+fn the_dashboard_adds_recovery_and_detail_rows_without_losing_focus() {
+    let s = Settings::default();
+    let mut m = Overlay::new(&s, s.stream.clone(), &host(), Capabilities::default());
+    m.select_tab(Page::Performance);
+    m.dashboard_details = Some(vec![("Host FPS", "60".into())]);
+    m.recovery = Some("Watching");
+    let titles = |m: &Overlay| m.rows().into_iter().map(|r| r.title).collect::<Vec<_>>();
+    assert_eq!(
+        titles(&m),
+        [
+            "Frame pacing",
+            "Stats detail",
+            "Mini overlay",
+            "Delay recovery",
+            "Test my stream"
+        ]
+    );
+    let status = m.rows().remove(3);
+    assert!(!status.enabled && status.detail == "Watching");
+    for (status, omitted, detail) in [
+        ("Watching", Some(0), "Watching · Skipped 0"),
+        (
+            "Waiting to retry",
+            Some(1234),
+            "Waiting to retry · Skipped 1234",
+        ),
+        // Losing the detector does not erase earlier omissions.
+        ("Unavailable", Some(2), "Unavailable · Skipped 2"),
+        ("Off", Some(0), "Off"),
+        ("Off", Some(2), "Off · Skipped 2"),
+        ("Off", None, "Off"),
+    ] {
+        m.recovery = Some(status);
+        m.recovery_omitted = omitted;
+        assert_eq!(m.rows()[3].detail, detail);
+    }
+    assert_eq!(m.activate(StatsDetail), [Effect::Changed(StatsDetail)]);
+    assert!(m.live().detailed_stats);
+    assert_eq!(titles(&m).last().unwrap(), "Host FPS");
+    assert_eq!(m.focused(), Some(StatsDetail));
+    // A running benchmark can be stopped from either page.
+    m.activate(Open(Page::Benchmark));
+    m.activate(StartBenchmark);
+    assert_eq!(m.focused(), Some(StopBenchmark));
+    m.back();
+    assert_eq!(m.rows()[0].action, StopBenchmark);
+}
+
+#[test]
+fn pan_buttons_share_a_row_and_change_one_axis() {
+    let mut m = menu();
+    m.select_tab(Page::Display);
+    m.activate(Open(Page::ZoomOptions));
+    m.slide(Zoom, 1.);
+    for (vertical, slider, page) in [
+        (false, PanX, Page::HorizontalPan),
+        (true, PanY, Page::VerticalPan),
+    ] {
+        let (steps, reset) = (PanSteps { vertical }, ResetPan { vertical });
+        let pan = |m: &Overlay| {
+            let z = m.live().zoom;
+            if vertical {
+                (z.pan_y, z.pan_x)
+            } else {
+                (z.pan_x, z.pan_y)
+            }
+        };
+        m.slide(slider, 0.5);
+        let before = pan(&m).1;
+        // Out of reach until its page is open.
+        assert!(m.press_step(steps, 2).is_empty());
+        // The slider still adjusts in place on the parent page.
+        assert_eq!(m.press(Right), [Effect::Changed(slider)]);
+        assert_eq!(pan(&m), (0.05, before));
+        m.press(Left);
+        assert!(m.press(A).is_empty());
+        assert_eq!((m.page(), m.focused()), (page, Some(slider)));
+        let actions: Vec<_> = m.rows().iter().map(|r| r.action).collect();
+        assert_eq!(actions, [slider, steps, reset]);
+        assert_eq!(m.rows()[0].detail, "0.00");
+
+        // Left and Right choose a button and stop at the ends.
+        m.press(Down);
+        assert_eq!(m.focused(), Some(steps));
+        for (key, expected) in [(Left, [1, 0, 0, 0]), (Right, [1, 2, 3, 3])] {
+            for button in expected {
+                assert!(m.press(key).is_empty());
+                assert_eq!(m.rows()[1].button, Some(button));
+            }
+        }
+        assert_eq!(pan(&m), (0., before));
+        m.press(A);
+        let coarse = pan(&m);
+        assert_eq!(coarse, (0.1, before));
+        m.press(Down);
+        assert_eq!(m.press(A), [Effect::Changed(slider)]);
+        assert_eq!(pan(&m), (0., before));
+        m.press(Up);
+        m.press(Left);
+        for _ in 0..10 {
+            assert_eq!(m.press(A), [Effect::Changed(slider)]);
+            assert_eq!(m.focused(), Some(steps));
+        }
+        assert_eq!(pan(&m), coarse);
+        for (button, limit) in [(0, "-0.75"), (3, "0.75")] {
+            for _ in 0..20 {
+                m.press_step(steps, button);
+            }
+            assert_eq!(m.rows()[0].detail, limit);
+        }
+        assert!(m.press_step(steps, 4).is_empty());
+        assert!(m.press_step(reset, 0).is_empty());
+        // The other axis's buttons stay out of reach here.
+        let other = PanSteps {
+            vertical: !vertical,
+        };
+        assert!(m.press_step(other, 1).is_empty());
+        assert_eq!(pan(&m), (0.75, before));
+        m.press_step(steps, 2);
+        m.press(B);
+        assert_eq!((m.page(), m.focused()), (Page::ZoomOptions, Some(slider)));
+    }
+    assert_eq!((m.live().zoom.pan_x, m.live().zoom.pan_y), (0.75, 0.75));
+    m.activate(ResetZoom);
+    assert_eq!(m.live().zoom, ZoomPan::default());
+    m.activate(PanX);
+    assert_eq!(
+        m.rows().last().unwrap().title,
+        "Zoom in to move the picture"
+    );
 }

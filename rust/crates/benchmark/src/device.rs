@@ -45,9 +45,26 @@ pub struct DeviceReadings {
     pub gpu_clock_hz: u32,
     pub memory_clock_hz: u32,
     pub link: Link,
+    pub wifi_rssi_dbm: Option<i8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WifiSignal {
+    pub bars: u8,
+    pub rssi_dbm: Option<i8>,
 }
 
 impl DeviceReadings {
+    pub fn wifi(self) -> Option<WifiSignal> {
+        match self.link {
+            Link::Wifi(level) => Some(WifiSignal {
+                bars: level.min(3),
+                rssi_dbm: self.wifi_rssi_dbm,
+            }),
+            _ => None,
+        }
+    }
+
     /// Feed the same read-only sample to both benchmark exporters.
     pub fn runtime(self) -> RuntimeMetadata {
         RuntimeMetadata {
@@ -57,6 +74,7 @@ impl DeviceReadings {
             cpu_clock_hz: self.cpu_clock_hz,
             gpu_clock_hz: self.gpu_clock_hz,
             memory_clock_hz: self.memory_clock_hz,
+            wifi: self.wifi(),
             ..RuntimeMetadata::switch(self.operation_mode)
         }
     }

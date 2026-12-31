@@ -118,12 +118,14 @@ mod ffi {
             dst: *const u32,
             w: u32,
             h: u32,
-            dashboard: u64,
+            dashboard: *const [u64; 2],
         ) -> i32;
         pub fn ar_video_mapping(frame: *const c_void, mapping: *mut Mapping) -> bool;
+        pub fn ar_video_in_place(handle: *mut c_void, enable: bool) -> u64;
         pub fn ar_video_prepare(handle: *mut c_void, overlap: bool, early_post: bool) -> bool;
         pub fn ar_video_trial_ready(handle: *mut c_void) -> i32;
         pub fn ar_video_reserve_next_image(handle: *mut c_void) -> i32;
+        pub fn ar_video_reservation_delay_ns(handle: *const c_void) -> u64;
         pub fn ar_video_pending_post(handle: *const c_void) -> bool;
         pub fn ar_video_retire_post(handle: *mut c_void) -> bool;
         pub fn ar_video_present_nvtegra(
@@ -290,20 +292,33 @@ impl Renderer {
         }
     }
 
-    /// Diagnostic only. On a triple-buffered display, dequeue one image
-    /// immediately after reading the last successful Present's queue reply.
-    /// The next draw still needs its ordinary preparation and stale checks.
+    /// A diagnostic requires the reservation to actually take place.
     pub fn reserve_next_image(&mut self) -> Result<u8, Error> {
+        self.try_reserve_next_image()?
+            .map(|(slot, _)| slot)
+            .ok_or(Error::Device)
+    }
+
+    /// Dequeue after Present without retiring either command slot. None means
+    /// the preconditions did not hold. The next draw still prepares normally.
+    pub fn try_reserve_next_image(&mut self) -> Result<Option<(u8, u64)>, Error> {
         if self.failed {
             return Err(Error::Device);
         }
         // SAFETY: the live main-thread renderer owns the reservation and
         // its fence until submission or close. Neither command slot changes.
-        let image = unsafe { ffi::ar_video_reserve_next_image(self.handle.as_ptr()) };
-        u8::try_from(image).map_err(|_| {
-            self.failed = true;
-            Error::Device
-        })
+        match unsafe { ffi::ar_video_reserve_next_image(self.handle.as_ptr()) } {
+            -2 => Ok(None),
+            image @ 0..=2 => {
+                // SAFETY: read the two saved timestamps only after a successful dequeue.
+                let ns = unsafe { ffi::ar_video_reservation_delay_ns(self.handle.as_ptr()) };
+                Ok(Some((image as u8, ns)))
+            }
+            _ => {
+                self.failed = true;
+                Err(Error::Device)
+            }
+        }
     }
 
     pub fn pending_post(&self) -> bool {
@@ -319,6 +334,13 @@ impl Renderer {
             return Err(Error::Device);
         }
         Ok(())
+    }
+
+    /// Select the experimental target on the presentation owner. The first
+    /// hardware submission after enabling still presents a fresh image.
+    pub fn set_in_place(&mut self, enable: bool) -> u64 {
+        // SAFETY: exclusively borrowed owner. This only changes CPU state.
+        unsafe { ffi::ar_video_in_place(self.handle.as_ptr(), enable) }
     }
 
     /// Wait for the selected command slot before the second decoder poll.
@@ -439,20 +461,21 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<(), Error> {
-        self.upload_layer(rgba, width, height, [0, 0, width, height], 0)
+        self.upload_layer(rgba, width, height, [0, 0, width, height], None)
     }
 
-    /// Upload a full, native-resolution dashboard canvas. Reuse a nonzero
-    /// revision only while all pixels outside the live panel are unchanged.
-    /// Zero requests an ordinary full upload.
+    /// Upload a full, native-resolution dashboard canvas. The two nonzero
+    /// revisions name the menu and live panel. Reuse one only while its
+    /// pixels are unchanged. Everything outside them must never change.
     pub fn set_dashboard(
         &mut self,
         pixels: &[u8],
         width: u32,
         height: u32,
-        revision: u64,
+        revisions: [u64; 2],
     ) -> Result<(), Error> {
-        self.upload_layer(Some(pixels), width, height, [0, 0, width, height], revision)
+        let full = [0, 0, width, height];
+        self.upload_layer(Some(pixels), width, height, full, Some(revisions))
     }
 
     /// Replace the layer with one badge from a full RGBA8 canvas.
@@ -464,7 +487,7 @@ impl Renderer {
         h: u32,
         bounds: [u32; 4],
     ) -> Result<(), Error> {
-        self.upload_layer(Some(pixels), w, h, bounds, 0)
+        self.upload_layer(Some(pixels), w, h, bounds, None)
     }
 
     fn upload_layer(
@@ -473,7 +496,7 @@ impl Renderer {
         width: u32,
         height: u32,
         [x, y, w, h]: [u32; 4],
-        dashboard: u64,
+        dashboard: Option<[u64; 2]>,
     ) -> Result<(), Error> {
         if self.failed {
             return Err(Error::Device);
@@ -481,9 +504,12 @@ impl Renderer {
         let screen = self.geometry.screen();
         let sw = screen.width as u32;
         let sh = screen.height as u32;
-        if dashboard != 0
-            && (rgba.is_none() || (width, height) != (sw, sh) || [x, y, w, h] != [0, 0, sw, sh])
-        {
+        if dashboard.is_some_and(|revisions| {
+            revisions.contains(&0)
+                || rgba.is_none()
+                || (width, height) != (sw, sh)
+                || [x, y, w, h] != [0, 0, sw, sh]
+        }) {
             return Err(Error::InvalidOverlay);
         }
         let mut dst = [0; 4];
@@ -512,8 +538,8 @@ impl Renderer {
         } else {
             std::ptr::null()
         };
-        // SAFETY: checked canvas and crop bound every strided read. Native
-        // copies both the destination rectangle and pixels before returning.
+        // SAFETY: checked canvas and crop bound every strided read. Native copies
+        // the destination rectangle, revisions and pixels before returning.
         match unsafe {
             ffi::ar_video_overlay(
                 self.handle.as_ptr(),
@@ -522,7 +548,9 @@ impl Renderer {
                 dst.as_ptr(),
                 w,
                 h,
-                dashboard,
+                dashboard
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
             )
         } {
             1 => Ok(()),
@@ -672,7 +700,7 @@ mod ffi {
     use std::sync::Mutex;
     static SESSION: Mutex<()> = Mutex::new(());
     static OVERLAY: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-    static DASHBOARD: AtomicU64 = AtomicU64::new(0);
+    static DASHBOARD: Mutex<Option<[u64; 2]>> = Mutex::new(None);
     static WINDOW_FREE: AtomicBool = AtomicBool::new(true);
     static RELEASE_FAIL: AtomicBool = AtomicBool::new(false);
     static OPEN: AtomicBool = AtomicBool::new(false);
@@ -744,10 +772,11 @@ mod ffi {
         dst: *const u32,
         w: u32,
         h: u32,
-        dashboard: u64,
+        dashboard: *const [u64; 2],
     ) -> i32 {
         assert!(OPEN.load(SeqCst));
-        DASHBOARD.store(dashboard, SeqCst);
+        // SAFETY: null or the caller's live pair of revisions.
+        *DASHBOARD.lock().unwrap() = unsafe { dashboard.as_ref() }.copied();
         let mut image = OVERLAY.lock().unwrap();
         image.clear();
         if !ptr.is_null() {
@@ -766,6 +795,9 @@ mod ffi {
             }
         }
         1
+    }
+    pub unsafe fn ar_video_in_place(_: *mut c_void, _: bool) -> u64 {
+        0
     }
     pub unsafe fn ar_video_prepare(_: *mut c_void, _: bool, _: bool) -> bool {
         assert!(OPEN.load(SeqCst));
@@ -787,6 +819,10 @@ mod ffi {
         } else {
             2
         }
+    }
+
+    pub unsafe fn ar_video_reservation_delay_ns(_: *const c_void) -> u64 {
+        8_000
     }
 
     pub unsafe fn ar_video_pending_post(_: *const c_void) -> bool {
@@ -1177,34 +1213,37 @@ mod ffi {
         FAIL.store(false, SeqCst);
         let mut r = Renderer::open(Size::new(2, 2), false).unwrap();
         let pixels = vec![42; 1280 * 720 * 4];
-        let revision = u64::from(u32::MAX) + 19;
+        let revision = [u64::from(u32::MAX) + 19, 7];
         r.set_dashboard(&pixels, 1280, 720, revision).unwrap();
-        assert_eq!(DASHBOARD.load(SeqCst), revision);
+        assert_eq!(*DASHBOARD.lock().unwrap(), Some(revision));
         assert_eq!(*OVERLAY.lock().unwrap(), pixels);
 
         let full = [0, 0, 1280, 720];
         let crop = [0, 0, 640, 720];
         for result in [
-            r.upload_layer(None, 1280, 720, full, 1),
-            r.upload_layer(Some(&pixels), 1280, 720, crop, 1),
-            r.set_dashboard(&pixels[..4], 1, 1, 1),
-            r.set_dashboard(&pixels[..4], 1280, 720, 1),
-            r.set_dashboard(&pixels, u32::MAX, u32::MAX, 1),
+            r.upload_layer(None, 1280, 720, full, Some([1, 1])),
+            r.upload_layer(Some(&pixels), 1280, 720, crop, Some([1, 1])),
+            r.set_dashboard(&pixels[..4], 1, 1, [1, 1]),
+            r.set_dashboard(&pixels[..4], 1280, 720, [1, 1]),
+            r.set_dashboard(&pixels, u32::MAX, u32::MAX, [1, 1]),
+            r.set_dashboard(&pixels, 1280, 720, [1, 0]),
+            r.set_dashboard(&pixels, 1280, 720, [0, 1]),
         ] {
             assert_eq!(result, Err(Error::InvalidOverlay));
         }
-        assert_eq!(DASHBOARD.load(SeqCst), revision);
+        assert_eq!(*DASHBOARD.lock().unwrap(), Some(revision));
         assert_eq!(*OVERLAY.lock().unwrap(), pixels);
 
         r.set_badge(&pixels, 1280, 720, crop).unwrap();
-        assert_eq!(DASHBOARD.load(SeqCst), 0);
-        r.set_dashboard(&pixels, 1280, 720, revision + 1).unwrap();
-        assert_eq!(DASHBOARD.load(SeqCst), revision + 1);
+        assert_eq!(*DASHBOARD.lock().unwrap(), None);
+        r.set_dashboard(&pixels, 1280, 720, [revision[0], 8])
+            .unwrap();
+        assert_eq!(*DASHBOARD.lock().unwrap(), Some([revision[0], 8]));
         r.set_overlay(None, 0, 0).unwrap();
-        assert_eq!(DASHBOARD.load(SeqCst), 0);
+        assert_eq!(*DASHBOARD.lock().unwrap(), None);
         assert!(OVERLAY.lock().unwrap().is_empty());
         r.set_overlay(Some(&pixels), 1280, 720).unwrap();
-        assert_eq!(DASHBOARD.load(SeqCst), 0);
+        assert_eq!(*DASHBOARD.lock().unwrap(), None);
     }
 
     #[test]

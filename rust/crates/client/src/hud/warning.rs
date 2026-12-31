@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn bounds(below_badge: bool) -> [usize; 4] {
-    [430, if below_badge { 86 } else { 12 }, 420, 62]
+    [430, if below_badge { 48 } else { 12 }, 420, 62]
 }
 
 const SHOWN_MS: u64 = 8_000;
@@ -48,7 +48,7 @@ impl Banner {
         if !self.visible() {
             return;
         }
-        let detail = format!("Try a bitrate below {} Mbps", f64::from(kbps) / 1000.);
+        let detail = format!("Try below {} Mbps", f64::from(kbps) / 1000.);
         draw_notice(
             frame,
             labels,

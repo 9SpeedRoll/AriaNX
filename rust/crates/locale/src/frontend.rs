@@ -1,17 +1,16 @@
 //! Only pass trusted interface literals to this adapter. User text must stay opaque.
 use crate::Catalog;
 
-impl Catalog {
-    /// QuickTab uses its own on/off captions where available.
-    pub fn overlay_touch_state(&self, enabled: bool) -> &str {
-        let (key, fallback) = if enabled {
-            ("artemis/overlay/touch_on", "hints/on")
-        } else {
-            ("artemis/overlay/touch_off", "hints/off")
-        };
-        self.translated(key).unwrap_or_else(|| self.get(fallback))
+/// The English word for a switch. Translate it with [`Catalog::frontend`].
+pub fn on_off(on: bool) -> &'static str {
+    if on {
+        "On"
+    } else {
+        "Off"
     }
+}
 
+impl Catalog {
     /// Keep the caller's English wording when a translation is absent.
     /// Unlike get(), this never emits a resource path or interprets arbitrary keys.
     pub fn frontend<'a>(&'a self, english: &'a str) -> &'a str {
@@ -83,8 +82,6 @@ impl Catalog {
             "Pointer mode" => "artemis/overlay/pointer_mode",
             "Scale mode" => "artemis/overlay/scale_mode",
             "Zoom" => "artemis/overlay/zoom",
-            "Horizontal pan" => "artemis/overlay/pan_x",
-            "Vertical pan" => "artemis/overlay/pan_y",
             "Clipboard" => "artemis/overlay/clipboard",
             "Fetch, edit or paste text" => "artemis/overlay/fetch_edit_paste",
             "Fetch from host" => "artemis/overlay/clipboard_fetch",
@@ -191,6 +188,66 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
     let labels:[&'static str;10] = match english {
         "Host extensions" => ["Extensions de l’hôte","Host-Erweiterungen","Extensiones del host","Estensioni host","ホスト拡張機能","호스트 확장 기능","Extensões do host","Расширения хоста","主机扩展","主機擴充功能"],
         "Rubylight phase lock" => ["Synchronisation de phase Rubylight","Rubylight-Phasensynchronisation","Sincronización de fase de Rubylight","Sincronizzazione di fase Rubylight","Rubylight 位相同期","Rubylight 위상 동기화","Sincronização de fase do Rubylight","Синхронизация фазы Rubylight","Rubylight 相位同步","Rubylight 相位同步"],
+        "Use triple buffering" => [
+            "Utiliser la triple mise en mémoire tampon",
+            "Dreifachpufferung verwenden",
+            "Usar triple búfer",
+            "Usa il triplo buffering",
+            "トリプルバッファリングを使用",
+            "트리플 버퍼링 사용",
+            "Usar buffer triplo",
+            "Использовать тройную буферизацию",
+            "使用三重缓冲",
+            "使用三重緩衝",
+        ],
+        "On by default. Turn off for testing." => [
+            "Activé par défaut. Désactivez pour tester.",
+            "Standardmäßig an. Zum Testen ausschalten.",
+            "Activado por defecto. Desactívalo para hacer pruebas.",
+            "Attivo per impostazione predefinita. Disattiva per i test.",
+            "デフォルトでオン。テスト時はオフにします。",
+            "기본값은 켜짐입니다. 테스트할 때 끄세요.",
+            "Ativado por padrão. Desative para testes.",
+            "Включено по умолчанию. Отключайте для тестирования.",
+            "默认开启。测试时请关闭。",
+            "預設開啟。測試時請關閉。",
+        ],
+        "VSync-aligned pacing" => [
+            "Cadence alignée sur la VSync",
+            "An VSync ausgerichteter Bildtakt",
+            "Ritmo alineado con VSync",
+            "Cadenza allineata al VSync",
+            "VSyncに合わせたペーシング",
+            "VSync 정렬 페이싱",
+            "Ritmo alinhado ao VSync",
+            "Темп кадров по VSync",
+            "VSync 对齐帧节奏",
+            "VSync 對齊影格節奏",
+        ],
+        "Default: {}. Applies to all profiles." => [
+            "Par défaut : {}. S’applique à tous les profils.",
+            "Standard: {}. Gilt für alle Profile.",
+            "Predeterminado: {}. Se aplica a todos los perfiles.",
+            "Predefinito: {}. Vale per tutti i profili.",
+            "初期設定: {}。すべてのプロファイルに適用されます。",
+            "기본값: {}. 모든 프로필에 적용됩니다.",
+            "Padrão: {}. Vale para todos os perfis.",
+            "По умолчанию: {}. Для всех профилей.",
+            "默认：{}。适用于所有配置文件。",
+            "預設：{}。適用於所有設定檔。",
+        ],
+        "Acquire images early at startup" => [
+            "Acquisition anticipée des images au démarrage",
+            "Bilder beim Start frühzeitig anfordern",
+            "Solicitar imágenes antes al iniciar",
+            "Richiedi le immagini in anticipo all’avvio",
+            "開始時に画像を先に取得",
+            "시작 시 이미지 미리 가져오기",
+            "Solicitar imagens antecipadamente ao iniciar",
+            "Запрашивать кадры заранее при запуске",
+            "启动时提前获取图像",
+            "啟動時提前取得影像",
+        ],
         "Auto display queue recovery" => [
             "Rattrapage automatique de la file d’affichage",
             "Anzeigeverzögerung automatisch aufholen",
@@ -203,17 +260,17 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
             "自动恢复显示队列",
             "自動恢復顯示佇列",
         ],
-        "May skip one decoded frame if the queue stays backed up" => [
-            "Peut sauter une image décodée si la file reste encombrée",
-            "Bei anhaltendem Rückstau kann ein dekodiertes Bild entfallen",
-            "Puede omitir un fotograma decodificado si persiste el retraso",
-            "Può saltare un fotogramma decodificato se la coda resta piena",
-            "表示待ちが続くと、デコード済みのフレームを1枚飛ばす場合があります",
-            "대기열이 계속 밀리면 디코딩된 한 프레임을 건너뛸 수 있습니다",
-            "Pode pular um quadro decodificado se a fila continuar congestionada",
-            "При затяжной задержке может пропустить один декодированный кадр",
-            "队列持续积压时，可能会跳过一个已解码的帧",
-            "佇列持續積壓時，可能會跳過一個已解碼的影格",
+        "May skip a frame, then check whether the delay dropped" => [
+            "Peut sauter une image puis vérifier si le retard a diminué",
+            "Kann ein Bild überspringen und die Verzögerung erneut prüfen",
+            "Puede omitir un fotograma y comprobar si bajó el retraso",
+            "Può saltare un fotogramma e verificare se il ritardo è calato",
+            "フレームをスキップし、遅延が減ったか確認します",
+            "프레임을 건너뛴 뒤 지연이 줄었는지 확인합니다",
+            "Pode pular um quadro e verificar se o atraso diminuiu",
+            "Может пропустить кадр и проверить, уменьшилась ли задержка",
+            "可跳过一帧，然后检查延迟是否降低",
+            "可跳過一個影格，然後檢查延遲是否降低",
         ],
         "60 FPS · Extreme or Low Latency · Reconnect to apply" => [
             "60 FPS · Extreme ou Low Latency · Reconnectez-vous pour appliquer",
@@ -236,6 +293,30 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Save" => ["Enregistrer","Speichern","Guardar","Salva","保存","저장","Salvar","Сохранить","保存","儲存"],
         "Mouse" => ["Souris","Maus","Ratón","Mouse","マウス","마우스","Mouse","Мышь","鼠标","滑鼠"],
         "Keyboard" => ["Clavier","Tastatur","Teclado","Tastiera","キーボード","키보드","Teclado","Клавиатура","键盘","鍵盤"],
+        "Mini overlay" => ["Mini-affichage","Mini-Overlay","Miniindicador","Mini riquadro","ミニオーバーレイ","미니 오버레이","Mini sobreposição","Мини-оверлей","迷你悬浮窗","迷你懸浮窗"],
+        "Overlay position" => ["Position de l’affichage","Overlay-Position","Posición del indicador","Posizione riquadro","オーバーレイの位置","오버레이 위치","Posição da sobreposição","Положение оверлея","悬浮窗位置","懸浮窗位置"],
+        "Stats detail" => ["Détail des statistiques","Statistikdetails","Detalle de estadísticas","Dettaglio statistiche","統計の詳細度","통계 상세도","Detalhe das estatísticas","Подробность статистики","统计详细程度","統計詳細程度"],
+        "Simple" => ["Simple","Einfach","Simple","Semplice","シンプル","간단히","Simples","Кратко","简洁","簡潔"],
+        "Detailed" => ["Détaillé","Ausführlich","Detallado","Dettagliato","詳細","자세히","Detalhado","Подробно","详细","詳細"],
+        "Cooldown" => ["Pause","Pause","Pausa","Pausa","待機","대기","Pausa","Пауза","冷却","冷卻"],
+        "Skip one frame" => ["Sauter une image","Ein Bild überspringen","Saltar un fotograma","Salta un fotogramma","1フレームスキップ","한 프레임 건너뛰기","Pular um quadro","Пропустить кадр","跳过一帧","跳過一幀"],
+        "Reduce GPU delay" => ["Réduire le délai GPU","GPU-Verzögerung verringern","Reducir el retardo de GPU","Riduci il ritardo GPU","GPU遅延を軽減","GPU 지연 감소","Reduzir atraso da GPU","Снизить задержку GPU","降低 GPU 延迟","降低 GPU 延遲"],
+        "Delay recovery" => ["Correction du délai","Verzögerungsabbau","Corrección de retraso","Recupero ritardo","遅延の回復","지연 복구","Correção de atraso","Устранение задержки","延迟恢复","延遲恢復"],
+        "Watching" => ["Surveillance","Überwacht","Supervisando","Monitoraggio","監視中","감시 중","Monitorando","Наблюдение","监测中","監測中"],
+        "Checking" => ["Vérification","Wird geprüft","Comprobando","Verifica","確認中","확인 중","Verificando","Проверка","检查中","檢查中"],
+        "Delay detected" => ["Délai détecté","Verzögerung erkannt","Retraso detectado","Ritardo rilevato","遅延を検出","지연 감지됨","Atraso detectado","Обнаружена задержка","检测到延迟","偵測到延遲"],
+        "Delay cleared" => ["Délai corrigé","Verzögerung behoben","Retraso corregido","Ritardo risolto","遅延を解消","지연 해소됨","Atraso corrigido","Задержка устранена","延迟已消除","延遲已消除"],
+        "Waiting to retry" => ["Nouvel essai bientôt","Wartet auf neuen Versuch","Esperando para reintentar","In attesa di riprovare","再試行を待機中","재시도 대기 중","Aguardando nova tentativa","Ожидание повтора","等待重试","等待重試"],
+        "Skipped" => ["Omises","Ausgelassen","Omitidas","Omesse","省略","생략","Omitidas","Пропущено","已省略","已省略"],
+        "Unavailable" => ["Indisponible","Nicht verfügbar","No disponible","Non disponibile","利用不可","사용할 수 없음","Indisponível","Недоступно","不可用","無法使用"],
+        "Test my stream" => ["Tester mon flux","Stream testen","Probar mi transmisión","Prova il mio streaming","ストリームをテスト","스트림 테스트","Testar minha transmissão","Проверить поток","测试串流","測試串流"],
+        "Past benchmarks" => ["Tests précédents","Frühere Tests","Pruebas anteriores","Test precedenti","過去のベンチマーク","이전 벤치마크","Testes anteriores","Прошлые тесты","历史测试","歷史測試"],
+        "Past comparisons" => ["Comparaisons précédentes","Frühere Vergleiche","Comparaciones anteriores","Confronti precedenti","過去の比較","이전 비교","Comparações anteriores","Прошлые сравнения","历史对比","歷史比較"],
+        "Mouse settings" => ["Réglages de la souris","Mauseinstellungen","Ajustes del ratón","Impostazioni mouse","マウス設定","마우스 설정","Configurações do mouse","Настройки мыши","鼠标设置","滑鼠設定"],
+        "Keyboard settings" => ["Réglages du clavier","Tastatureinstellungen","Ajustes del teclado","Impostazioni tastiera","キーボード設定","키보드 설정","Configurações do teclado","Настройки клавиатуры","键盘设置","鍵盤設定"],
+        "Zoom and position" => ["Zoom et position","Zoom und Position","Zoom y posición","Zoom e posizione","ズームと位置","확대 및 위치","Zoom e posição","Масштаб и положение","缩放和位置","縮放和位置"],
+        "Picture quality" => ["Qualité de l’image","Bildqualität","Calidad de imagen","Qualità immagine","画質設定","화질","Qualidade da imagem","Качество изображения","画面质量","畫面品質"],
+        "Unsaved work may be lost" => ["Le travail non enregistré peut être perdu","Nicht Gespeichertes geht evtl. verloren","Puedes perder lo no guardado","Il lavoro non salvato può andare perso","未保存の作業が失われる場合があります","저장하지 않은 작업이 사라질 수 있음","O trabalho não salvo pode ser perdido","Несохранённые данные могут быть потеряны","未保存的内容可能丢失","未儲存的內容可能遺失"],
         "Picture" => ["Image","Bild","Imagen","Immagine","画質","화면","Imagem","Изображение","画面","畫面"],
         "Touch screen & commands" => ["Écran tactile et commandes","Touchscreen und Befehle","Pantalla táctil y comandos","Touchscreen e comandi","タッチ操作とコマンド","터치와 명령","Toque e comandos","Сенсорный экран и команды","触摸屏与命令","觸控螢幕與指令"],
         "Save changes?" => ["Enregistrer les modifications ?","Änderungen speichern?","¿Guardar los cambios?","Salvare le modifiche?","変更を保存しますか？","변경 사항을 저장할까요?","Salvar as alterações?","Сохранить изменения?","要保存更改吗？","要儲存變更嗎？"],
@@ -243,8 +324,6 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Don't save" => ["Ne pas enregistrer","Nicht speichern","No guardar","Non salvare","保存しない","저장 안 함","Não salvar","Не сохранять","不保存","不儲存"],
         "Theme" => ["Thème","Design","Tema","Tema","テーマ","테마","Tema","Тема","主题","主題"],
         "Performance overlay" => ["Affichage des performances","Leistungsanzeige","Indicadores de rendimiento","Prestazioni in sovrimpressione","パフォーマンス表示","성능 오버레이","Indicadores de desempenho","Показатели производительности","性能叠加层","效能資訊"],
-        "Show FPS and latency" => ["Afficher les FPS et la latence","FPS und Latenz anzeigen","Mostrar FPS y latencia","Mostra FPS e latenza","FPS と遅延を表示","FPS 및 지연 시간 표시","Mostrar FPS e latência","Показывать FPS и задержку","显示帧率和延迟","顯示幀率和延遲"],
-        "FPS position" => ["Position des FPS","FPS-Position","Posición de FPS","Posizione FPS","FPS の表示位置","FPS 위치","Posição do FPS","Положение FPS","帧率位置","幀率位置"],
         "Top center" => ["En haut au centre","Oben mittig","Arriba al centro","In alto al centro","上中央","위 중앙","Centro superior","Сверху по центру","顶部居中","頂端置中"],
         "Middle left" => ["Au milieu à gauche","Mitte links","Centro izquierda","Al centro a sinistra","左中央","왼쪽 중앙","Meio à esquerda","Слева по центру","左侧居中","左側置中"],
         "Center" => ["Centre","Mitte","Centro","Centro","中央","가운데","Centro","По центру","居中","置中"],
@@ -281,6 +360,8 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "New profile" => ["Nouveau profil","Neues Profil","Nuevo perfil","Nuovo profilo","新しいプロファイル","새 프로필","Novo perfil","Новый профиль","新建配置文件","新增設定檔"],
         "Edit profile" => ["Modifier le profil","Profil bearbeiten","Editar perfil","Modifica profilo","プロファイルを編集","프로필 편집","Editar perfil","Изменить профиль","编辑配置文件","編輯設定檔"],
         "Delete profile" => ["Supprimer le profil","Profil löschen","Eliminar perfil","Elimina profilo","プロファイルを削除","프로필 삭제","Excluir perfil","Удалить профиль","删除配置文件","刪除設定檔"],
+        "Move host up" => ["Monter l’hôte","Host nach oben","Subir equipo","Sposta host in alto","ホストを上に移動","호스트 위로 이동","Mover host para cima","Переместить хост выше","上移主机","上移主機"],
+        "Move host down" => ["Descendre l’hôte","Host nach unten","Bajar equipo","Sposta host in basso","ホストを下に移動","호스트 아래로 이동","Mover host para baixo","Переместить хост ниже","下移主机","下移主機"],
         "Delete saved host" => ["Supprimer l’hôte","Host löschen","Eliminar equipo","Elimina host","ホストを削除","호스트 삭제","Excluir host","Удалить хост","删除主机","刪除主機"],
         "Pair again" => ["Associer à nouveau","Erneut koppeln","Volver a vincular","Riassocia","再ペアリング","다시 페어링","Parear novamente","Повторить сопряжение","重新配对","重新配對"],
         "Open in browser" => ["Ouvrir dans le navigateur","Im Browser öffnen","Abrir en navegador","Apri nel browser","ブラウザーで開く","브라우저에서 열기","Abrir no navegador","Открыть в браузере","在浏览器中打开","在瀏覽器中開啟"],
@@ -361,6 +442,10 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Server commands" => ["Commandes serveur","Serverbefehle","Comandos del servidor","Comandi del server","サーバーコマンド","서버 명령","Comandos do servidor","Команды сервера","服务器命令","伺服器指令"],
         // The macOS desktop preset sends Command-H (hide this application).
         "Hide application" => ["Masquer l’application","App ausblenden","Ocultar aplicación","Nascondi applicazione","アプリを隠す","앱 가리기","Ocultar aplicativo","Скрыть приложение","隐藏应用","隱藏應用程式"],
+        "Horizontal pan" => ["Panoramique horizontal","Horizontal verschieben","Desplazamiento horizontal","Spostamento orizzontale","水平方向の移動","가로 이동","Deslocamento horizontal","Сдвиг по горизонтали","水平移动","水平移動"],
+        "Vertical pan" => ["Panoramique vertical","Vertikal verschieben","Desplazamiento vertical","Spostamento verticale","垂直方向の移動","세로 이동","Deslocamento vertical","Сдвиг по вертикали","垂直移动","垂直移動"],
+        "Reset" => ["Réinitialiser","Zurücksetzen","Restablecer","Ripristina","リセット","초기화","Redefinir","Сбросить","重置","重設"],
+        "Zoom in to move the picture" => ["Zoomez pour déplacer l’image","Zum Verschieben hineinzoomen","Amplía para mover la imagen","Ingrandisci per spostare l’immagine","拡大すると映像を移動できます","확대하면 화면을 이동할 수 있습니다","Amplie para mover a imagem","Увеличьте, чтобы сдвинуть изображение","放大后可移动画面","放大後可移動畫面"],
         "Sent" => ["Envoyé","Gesendet","Enviado","Inviato","送信済み","전송됨","Enviado","Отправлено","已发送","已傳送"],
         "Shortcuts and mouse speed" => ["Raccourcis et vitesse de la souris","Kürzel und Mausgeschwindigkeit","Atajos y velocidad del ratón","Scorciatoie e velocità mouse","ショートカットとマウス速度","바로 가기 및 마우스 속도","Atalhos e velocidade do mouse","Сочетания клавиш и скорость мыши","快捷键和鼠标速度","快速鍵與滑鼠速度"],
         "Run a command advertised by the server" => ["Exécuter une commande du serveur","Serverbefehl ausführen","Ejecutar un comando del servidor","Esegui un comando del server","サーバー提供のコマンドを実行","서버에서 제공한 명령 실행","Executar um comando do servidor","Выполнить команду сервера","运行服务器提供的命令","執行伺服器提供的指令"],
@@ -400,6 +485,7 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
         "Add the PC's network address to open its web page." => ["Ajoutez l’adresse réseau du PC pour ouvrir sa page web.","Netzwerkadresse des PCs hinzufügen, um die Webseite zu öffnen.","Añade la dirección de red del PC para abrir su página web.","Aggiungi l’indirizzo di rete del PC per aprire la pagina web.","ウェブページを開くにはPCのネットワークアドレスを追加してください。","웹 페이지를 열려면 PC의 네트워크 주소를 추가하세요.","Adicione o endereço de rede do PC para abrir a página web.","Добавьте сетевой адрес ПК, чтобы открыть его веб-страницу.","请添加电脑的网络地址以打开其网页。","請新增電腦的網路位址以開啟其網頁。"],
         "Invalid web configuration address." => ["Adresse de configuration web invalide.","Ungültige Webkonfigurationsadresse.","Dirección de configuración web no válida.","Indirizzo di configurazione web non valido.","ウェブ設定のアドレスが無効です。","웹 설정 주소가 잘못되었습니다.","Endereço de configuração web inválido.","Неверный адрес веб-настроек.","网页配置地址无效。","網頁設定位址無效。"],
         "Wake-on-LAN needs a valid MAC or override." => ["Le réveil réseau nécessite une adresse MAC valide ou personnalisée.","Wake-on-LAN benötigt eine gültige MAC oder einen Ersatzwert.","Wake-on-LAN requiere una MAC válida o personalizada.","Wake-on-LAN richiede un MAC valido o sostitutivo.","Wake-on-LAN には有効な MAC アドレスまたは上書き設定が必要です。","Wake-on-LAN에는 유효한 MAC 주소 또는 대체 설정이 필요합니다.","Wake-on-LAN requer um MAC válido ou personalizado.","Для Wake-on-LAN нужен верный или заданный вручную MAC.","网络唤醒需要有效或手动指定的 MAC 地址。","網路喚醒需要有效或手動指定的 MAC 位址。"],
+        "Saving..." => ["Enregistrement…","Wird gespeichert…","Guardando…","Salvataggio…","保存中…","저장 중…","Salvando…","Сохранение…","正在保存…","正在儲存…"],
         "Saving benchmark..." => ["Enregistrement du test…","Test wird gespeichert…","Guardando prueba…","Salvataggio test…","ベンチマークを保存中…","벤치마크 저장 중…","Salvando teste…","Сохранение теста…","正在保存测试…","正在儲存測試…"],
         "Benchmark saved" => ["Test enregistré","Test gespeichert","Prueba guardada","Test salvato","ベンチマークを保存しました","벤치마크 저장됨","Teste salvo","Тест сохранён","测试已保存","測試已儲存"],
         "Send failed" => ["Échec de l’envoi","Senden fehlgeschlagen","Error de envío","Invio non riuscito","送信できませんでした","전송 실패","Falha ao enviar","Ошибка отправки","发送失败","傳送失敗"],

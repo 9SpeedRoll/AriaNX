@@ -4,6 +4,8 @@ use artemis_settings::Settings;
 use artemis_ui::Field;
 use std::{cell::Cell, collections::VecDeque};
 
+#[path = "held_tests.rs"]
+mod held_tests;
 #[path = "sidebar_tests.rs"]
 mod sidebar_tests;
 

@@ -45,36 +45,44 @@ static void verify_upload(const Dashboard *d, uint32_t w, uint32_t h, uint32_t p
     uint32_t stride = w * 4;
     uint8_t *src = malloc(stride * h), *a = malloc(pitch * h), *b = malloc(pitch * h);
     assert(src && a && b);
-    uint64_t first = 0, second = 0, key = UINT64_C(0x100000001);
+    // Two surfaces that lag each other, as in the renderer.
+    uint64_t first[2] = {0}, second[2] = {0};
+    uint64_t key[2] = {UINT64_C(0x100000001), 5};
     memset(src, 1, stride * h);
     memset(a, 0x77, pitch * h);
     memset(b, 0x77, pitch * h);
-    dashboard_upload(d, key, &first, a, pitch, src, stride, w, h);
-    // Poison static pixels in the input to catch any over-copy on a hit.
+    assert(dashboard_missing(key, first) == 4);
+    dashboard_upload(d, key, first, a, pitch, src, stride, w, h);
+    assert(!dashboard_missing(key, first));
+    // Poison every pixel in the input to catch any over-copy. A new live
+    // panel leaves the menu alone, a scrolled menu leaves the live panel.
     memset(src, 2, stride * h);
-    dashboard_upload(d, key, &first, a, pitch, src, stride, w, h);
-    // Same key on a second surface still requires a complete first copy.
-    dashboard_upload(d, key, &second, b, pitch, src, stride, w, h);
-    assert(first == key && second == key);
+    key[1]++;
+    assert(dashboard_missing(key, first) == 2);
+    dashboard_upload(d, key, first, a, pitch, src, stride, w, h);
+    memset(src, 3, stride * h);
+    key[0] = 1; // The low 32 bits match the old key.
+    assert(dashboard_missing(key, first) == 1);
+    dashboard_upload(d, key, first, a, pitch, src, stride, w, h);
+    memset(src, 4, stride * h);
+    dashboard_upload(d, key, first, a, pitch, src, stride, w, h);
+    // The same keys on a second surface still require a complete first copy.
+    dashboard_upload(d, key, second, b, pitch, src, stride, w, h);
+    assert(!memcmp(first, key, sizeof(key)) && !memcmp(second, key, sizeof(key)));
     for (uint32_t y = 0; y < h; ++y) {
         for (uint32_t x = 0; x < pitch; ++x) {
             uint32_t u = x / 4 * 1280 / w, v = y * 720 / h;
-            bool right = v >= 34 && v < 686 && u >= 570 && u < 1244;
-            assert(a[y * pitch + x] == (x >= stride ? 0x77 : right ? 2 : 1));
-            assert(b[y * pitch + x] == (x >= stride ? 0x77 : 2));
+            bool band = v >= 34 && v < 686;
+            bool left = band && u >= 36 && u < 546, right = band && u >= 570 && u < 1244;
+            assert(a[y * pitch + x] == (x >= stride ? 0x77 : left ? 3 : right ? 2 : 1));
+            assert(b[y * pitch + x] == (x >= stride ? 0x77 : 4));
         }
     }
-    // The low 32 bits match the old key. Every pixel must still change.
-    memset(src, 3, stride * h);
-    dashboard_upload(d, 1, &first, a, pitch, src, stride, w, h);
-    assert(first == 1);
-    for (uint32_t y = 0; y < h; ++y)
-        assert(!memcmp(a + y * pitch, src + y * stride, stride));
-    // Ordinary uploads always copy everything, even on consecutive key zero.
-    for (unsigned i = 4; i <= 5; ++i) {
+    // Ordinary uploads always copy everything, even twice in a row.
+    for (unsigned i = 5; i <= 6; ++i) {
         memset(src, (int)i, stride * h);
-        dashboard_upload(d, 0, &second, b, pitch, src, stride, w, h);
-        assert(!second);
+        dashboard_upload(d, NULL, second, b, pitch, src, stride, w, h);
+        assert(!second[0] && !second[1]);
         for (uint32_t y = 0; y < h; ++y)
             assert(!memcmp(b + y * pitch, src + y * stride, stride));
     }
@@ -106,8 +114,8 @@ static void check(uint32_t w, uint32_t h) {
     verify_upload(&d, w, h, w * 4);
     verify_upload(&d, w, h, w * 4 + 64);
     uint32_t left = d.panel[0].w * d.panel[0].h, right = d.panel[1].w * d.panel[1].h;
-    printf("%ux%u: %u visible video pixels, %u opaque panel pixels, %u bytes on hit\n",
-           w, h, w * h - left - right, left + right, right * 4);
+    printf("%ux%u: %u visible video pixels, %u opaque panel pixels, %u menu bytes, %u live bytes\n",
+           w, h, w * h - left - right, left + right, left * 4, right * 4);
 }
 
 int main(void) {

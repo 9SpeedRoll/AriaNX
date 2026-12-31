@@ -19,7 +19,7 @@ _Static_assert(sizeof(TraceTag) == 16 && sizeof(GpuRow) == 20 * sizeof(int64_t),
 // in the queue. At most two slots can retire during one preparation.
 enum { GPU_TRACE_CAPACITY = 8 };
 typedef struct {
-    uint64_t acquired_at, acquired_until, reuses;
+    uint64_t acquired_at, acquired_until, reuses, last_present;
     uint64_t serial, last_calibration, dropped;
     GpuRow ready[GPU_TRACE_CAPACITY];
     unsigned head, count;
@@ -27,6 +27,7 @@ typedef struct {
 
 static inline void gpu_trace_submit(GpuTrace *t, GpuRow *r, TraceTag tag, unsigned cmd, int image,
                                     uint64_t start, uint64_t end, uint64_t present, uint64_t done) {
+    t->last_present = done;
     if (!tag.kind) return;
     *r = (GpuRow){
         .id = ++t->serial, .frame = tag.frame, .kind = tag.kind,

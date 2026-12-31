@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn bounds(raised: bool) -> [usize; 4] {
-    [430, if raised { 574 } else { 646 }, 420, 62]
+    [430, if raised { 610 } else { 646 }, 420, 62]
 }
 
 /// The mouse is usually claimed at once. Don't ask for a replug before then.
@@ -75,7 +75,7 @@ impl Notice {
             MouseCapture::Waiting => ("Replug the mouse", "Waiting to capture it", PINK),
             MouseCapture::Captured => ("Raw mouse captured", "Reading USB directly", GREEN),
             MouseCapture::Unsupported => (
-                "Raw mouse can't read this mouse",
+                "Raw mouse unsupported",
                 "Turn it off in Settings, then replug",
                 PINK,
             ),

@@ -1,11 +1,5 @@
 // Exercise the real HUD invalidation and crop decisions without a GPU.
-fn copy_dashboard(src: &[u8], dst: &mut [u8], w: usize) {
-    let scale = |v: usize| v * w / 1280;
-    for y in scale(34)..scale(686) {
-        let row = (y * w + scale(570)) * 4..(y * w + scale(1244)) * 4;
-        dst[row.clone()].copy_from_slice(&src[row]);
-    }
-}
+use crate::layer::upload;
 
 // Mirrors dashboard.h. A stray translucent pixel or decoration in a gutter
 // would make skipping the covered video or dimming the gutters incorrect.
@@ -31,12 +25,12 @@ fn opaque_dashboard_preserves_gutters_and_invalidates_each_cached_surface() {
     let overlay = menu();
     let mut hud = Hud::default();
     let mut layer = crate::layer::Layer::default();
-    let mut revision = 0;
+    let mut revision = [0; 2];
     let mut tick = 0;
     for mode in [Mode::Handheld, Mode::Docked] {
         let (w, h) = mode.dimensions();
         let mut textures = [vec![0; w * h * 4], vec![0; w * h * 4]];
-        let mut keys = [0; 2];
+        let mut keys = [None; 2];
         for theme in [AriaDark, AriaLight, SwitchDark, BorealisGrey, Pink] {
             for (i, selected) in [23, 23, 23, 23, 1, 1].into_iter().enumerate() {
                 tick += 250;
@@ -54,24 +48,17 @@ fn opaque_dashboard_preserves_gutters_and_invalidates_each_cached_surface() {
                 layer.update(mode, Some(page));
                 let (frame, key) = hud.draw_upload(&mut layer);
                 let frame = frame.unwrap();
-                assert_ne!(key, 0);
-                if i == 0 || selected == 1 {
-                    assert_ne!(key, revision);
-                } else {
-                    assert_eq!(key, revision);
-                }
-                revision = key;
+                let [menu, panel] = key.unwrap();
+                assert_eq!(menu != revision[0], i == 0 || selected == 1);
+                assert_ne!(panel, revision[1]);
+                revision = [menu, panel];
                 if i == 0 {
                     check_dashboard_canvas(frame);
                 }
                 let slot = i % 2;
-                if keys[slot] == key {
-                    copy_dashboard(frame.rgba(), &mut textures[slot], w);
-                    assert!(textures[slot] == frame.rgba());
-                } else {
-                    textures[slot].copy_from_slice(frame.rgba());
-                    keys[slot] = key;
-                }
+                let out = Some(&mut textures[slot]);
+                upload(frame.rgba(), out, &mut keys[slot], key, w);
+                assert!(textures[slot] == frame.rgba());
             }
         }
     }
@@ -88,7 +75,7 @@ fn dashboard_transfer_cost() {
     for mode in [Mode::Handheld, Mode::Docked] {
         let overlay = menu();
         let full = std::env::var_os("ARTEMIS_HUD_FULL_COPY").is_some();
-        let mut keys = [0; 2];
+        let mut keys = [None; 2];
         let mut hud = Hud::default();
         let mut layer = crate::layer::Layer::default();
         let mut metrics = Metrics::default();
@@ -131,7 +118,7 @@ fn dashboard_transfer_cost() {
                         &overlay,
                         &layer,
                         Some(&page),
-                        Duration::from_millis(16),
+                        [Duration::from_millis(16); 2],
                         true,
                         false
                     ),
@@ -145,15 +132,18 @@ fn dashboard_transfer_cost() {
             let src = frame.unwrap().rgba();
             let drawn = Instant::now();
             let slot = i as usize % 2;
-            let out = &mut surfaces[slot];
-            if !full && key != 0 && keys[slot] == key {
-                copy_dashboard(black_box(src), out, w);
-            } else {
-                out.copy_from_slice(black_box(src));
-                keys[slot] = key;
-                assert!(i <= 2 || full);
+            if full {
+                keys[slot] = None;
             }
-            black_box(out);
+            let copied = upload(
+                black_box(src),
+                Some(&mut surfaces[slot]),
+                &mut keys[slot],
+                key,
+                w,
+            );
+            assert_eq!(copied == w * h, i <= 2 || full);
+            black_box(&surfaces[slot]);
             let done = Instant::now();
             if i > 32 {
                 readings.push(((drawn - start).as_nanos(), (done - drawn).as_nanos()));

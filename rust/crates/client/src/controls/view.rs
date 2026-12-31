@@ -4,6 +4,7 @@ use artemis_pad::Peripherals;
 #[derive(Default)]
 pub(super) struct View {
     previous: Buttons,
+    last_edge: Option<Button>,
     repeat: u64,
     held_since: u64,
     touch: display::Touch,
@@ -16,6 +17,8 @@ pub(super) struct View {
     text: bool,
     pub(super) keyboard: Option<keyboard::KeyboardView>,
     scroll: Option<usize>,
+    #[cfg(any(test, feature = "stream-hud"))]
+    results: results::Scroller,
     /// The page last drawn and its bottom row.
     window: std::cell::Cell<Option<(Page, usize)>>,
 }
@@ -29,11 +32,10 @@ struct BindingCapture {
 fn title(page: Page) -> &'static str {
     match page {
         Page::Quick => "Quick Actions",
-        Page::More => "More",
         Page::Options => "Options",
-        Page::MouseOptions => "Mouse",
-        Page::KeyboardOptions => "Keyboard",
-        Page::PictureOptions => "Picture",
+        Page::MouseOptions => "Mouse settings",
+        Page::KeyboardOptions => "Keyboard settings",
+        Page::PictureOptions => "Picture quality",
         Page::PointerOptions => "Advanced pointer options",
         Page::Controllers => "Controllers",
         Page::Diagnostics => "Diagnostics",
@@ -42,7 +44,11 @@ fn title(page: Page) -> &'static str {
         Page::Commands => "Server commands",
         Page::Shortcuts => "Host shortcuts",
         Page::Display => "Display",
-        Page::ConfirmQuit => "End PC session and disconnect?",
+        Page::ZoomOptions => "Zoom and position",
+        Page::HorizontalPan => "Horizontal pan",
+        Page::VerticalPan => "Vertical pan",
+        Page::Benchmark => "Test my stream",
+        Page::ConfirmQuit => "Disconnect",
         Page::Mouse => "Mouse mode",
         Page::Keyboard => "Keyboard",
         Page::Closed => "",
@@ -72,7 +78,11 @@ fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> 
         name.push('…');
     }
     match focus {
-        Some(ShowFps | FpsPosition | Rotate) => "Saved for this device".into(),
+        Some(ShowFps | FpsPosition | StatsDetail | Rotate) => "Saved for this device".into(),
+        Some(DisplayClock) => format!(
+            "Saved for this device · Default: {}",
+            artemis_locale::on_off(artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING)
+        ),
         Some(Action::Debug) => "For this stream only".into(),
         Some(KeyboardType) if profile.keyboard_type_override && !switch => {
             format!("Saved to preset “{name}”")
@@ -300,7 +310,7 @@ impl View {
             let mut out = display::Page::rows(
                 title(page),
                 rows.into_iter().enumerate().map(|(i, row)| {
-                    if matches!(row.action, Action::Pointer | Action::Touch) {
+                    if row.action == Action::Pointer {
                         pointer = Some(i);
                     }
                     let detail = match row.action {
@@ -319,6 +329,11 @@ impl View {
                         detail,
                         disabled: !row.enabled,
                         percent: row.progress.map(|v| (v * 100.).round() as u8),
+                        buttons: row
+                            .button
+                            .map(|_| artemis_overlay::pan_step_labels().map(Into::into).into())
+                            .unwrap_or_default(),
+                        button: row.button.unwrap_or(0),
                         ..Default::default()
                     }
                 }),
@@ -355,7 +370,15 @@ impl View {
         Some((out, pointer))
     }
 
-    fn edge(&mut self, pad: Pad, pressed: Buttons, now: u64, stick: bool) -> Option<Button> {
+    /// `hold` is a face button that repeats while held, if it was the last press.
+    fn edge(
+        &mut self,
+        pad: Pad,
+        pressed: Buttons,
+        now: u64,
+        stick: bool,
+        hold: Option<Button>,
+    ) -> Option<Button> {
         use Button::*;
         let [x, y] = pad.left;
         // Only the stronger axis counts, so scrolling cannot change a value.
@@ -389,6 +412,7 @@ impl View {
             });
         self.previous = held;
         if edge.is_some() {
+            self.last_edge = edge;
             self.held_since = now;
             self.repeat = now.saturating_add(crate::slider::DELAY_MS);
             return edge;
@@ -403,7 +427,9 @@ impl View {
             self.repeat = now.saturating_add(crate::slider::interval_ms(
                 now.saturating_sub(self.held_since),
             ));
-            return [Up, Down, Left, Right].into_iter().find(|&b| held.has(b));
+            return hold
+                .filter(|&b| held.has(b) && self.last_edge == Some(b))
+                .or_else(|| [Up, Down, Left, Right].into_iter().find(|&b| held.has(b)));
         }
         None
     }
@@ -420,15 +446,27 @@ impl View {
         if let Some(keyboard) = self.keyboard.as_mut().filter(|k| k.gameplay()) {
             return keyboard.update(m, None, Pad::default(), peripherals, &mut self.text, now);
         }
+        #[cfg(any(test, feature = "stream-hud"))]
+        let beside_menu = {
+            let free = self.touch_id.is_none() && !self.ignore_touch;
+            self.results.update(m, pad, peripherals, free, now)
+        };
+        #[cfg(not(any(test, feature = "stream-hud")))]
+        let beside_menu = false;
         let page = m.page();
-        let edge = self.edge(pad, pressed, now, page != Page::Mouse);
         let p = &m.live().profile;
         let accept = if p.swap_ui_ab { B } else { A };
         let cancel = if p.swap_ui_ab { A } else { B };
+        // Pan steps repeat while held. Nothing else in the menu does.
+        let hold =
+            (page.pan() && matches!(m.focused(), Some(Action::PanSteps { .. }))).then_some(accept);
+        let edge = self.edge(pad, pressed, now, page != Page::Mouse, hold);
         if edge.is_some() {
             self.message = None;
         }
         if let Some(keyboard) = &mut self.keyboard {
+            // Languages stop at both ends while held, like every other list.
+            let edge = edge.filter(|&b| self.held_since == now || !keyboard.at_end(b));
             return keyboard.update(m, edge, pad, peripherals, &mut self.text, now);
         }
         if let Some(c) = &mut self.capture {
@@ -464,7 +502,13 @@ impl View {
             }
             return vec![];
         }
-        if let Some(action) = self.touch_action(m, peripherals, edge.is_some(), now) {
+        let touches = if beside_menu {
+            0
+        } else {
+            peripherals.touch_count
+        };
+        let finger = peripherals.touches[0];
+        if let Some(action) = self.touch_action(m, touches, finger, edge.is_some(), now) {
             self.message = None;
             if edge != Some(cancel) {
                 return self.tap(m, action);
@@ -473,7 +517,7 @@ impl View {
         let Some(button) = edge else {
             return vec![];
         };
-        if (self.scroll.is_some() || matches!(page, Page::Performance | Page::Diagnostics))
+        if (self.scroll.is_some() || page.dashboard() || page == Page::Diagnostics)
             && matches!(button, Up | Down)
         {
             let rows = m.rows();
@@ -529,7 +573,8 @@ impl View {
     fn touch_action(
         &mut self,
         m: &Overlay,
-        raw: &Peripherals,
+        touches: u32,
+        finger: artemis_pad::Finger,
         button: bool,
         now: u64,
     ) -> Option<display::Action> {
@@ -537,13 +582,12 @@ impl View {
         if m.page() == Page::Mouse {
             return None;
         }
-        let down = raw.touch_count != 0;
-        let finger = raw.touches[0];
+        let down = touches != 0;
         // A second finger or a controller interruption cancels this gesture.
         // Never turn its remaining contact into a tap on a different control.
         if self.ignore_touch
             || button
-            || raw.touch_count > 1
+            || touches > 1
             || (down && self.touch_id.is_some_and(|id| id != finger.id))
         {
             let stop = self
@@ -601,13 +645,23 @@ impl View {
                     return m.slide(row.action, f32::from(value) / 1000.);
                 }
             }
+            RowButton(i, index) => {
+                if let Some(row) = m.rows().get(i) {
+                    self.scroll = None;
+                    return m.press_step(row.action, index);
+                }
+            }
             Activate(i) | Focus(i) => {
                 let rows = m.rows();
                 let Some(row) = rows.get(i) else {
                     return vec![];
                 };
                 self.scroll = None;
-                if matches!(action, Focus(_)) {
+                // Touch already drags these sliders. Only the controller opens
+                // their step buttons, so a tap on the name just selects it.
+                let slider = m.page() == Page::ZoomOptions
+                    && matches!(row.action, Action::PanX | Action::PanY);
+                if slider || matches!(action, Focus(_)) {
                     if !row.enabled {
                         self.scroll = Some(i);
                     } else {
@@ -712,6 +766,18 @@ pub(super) fn edit(initial: Option<&str>) -> Edit {
 #[cfg(test)]
 mod scope_tests {
     use super::*;
+
+    #[test]
+    fn vsync_alignment_is_saved_for_the_device_even_with_a_preset() {
+        for page in [Page::Options, Page::Performance] {
+            let mut profile = Profile::default();
+            let note = |p: &Profile| scope(page, Some(Action::DisplayClock), p, true);
+            // As for every row, no preset means no line.
+            assert_eq!(note(&profile), "");
+            profile.id = "mobile".into();
+            assert_eq!(note(&profile), "Saved for this device · Default: On");
+        }
+    }
 
     #[test]
     fn the_menu_says_where_a_change_is_saved() {

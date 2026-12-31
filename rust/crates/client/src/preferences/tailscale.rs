@@ -91,6 +91,7 @@ fn secret(screen: &mut impl Surface, title: &str) -> Ui<Zeroizing<String>> {
         sensitive: true,
         limit: 120,
         numeric: false,
+        signed: false,
     };
     match keyboard(screen, &request).map_err(|_| Stop::Error("Tailscale keyboard unavailable"))? {
         Reply::Submitted(value) => Ok(Zeroizing::new(value)),

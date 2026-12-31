@@ -168,13 +168,13 @@ impl<'a> SettingsPage<'a> {
         let hud = screen.section(Some(Frontend("Performance overlay")));
         hud.push(Row::new(
             ShowFps,
-            Frontend("Show FPS and latency"),
+            Frontend("Mini overlay"),
             Control::Toggle(self.settings.show_fps),
         ));
         if self.settings.show_fps {
             hud.push(Row::new(
                 FpsPosition,
-                Frontend("FPS position"),
+                Frontend("Overlay position"),
                 Control::Choice {
                     selected: self.settings.resolved_fps_position() as usize,
                     options: vec![
@@ -196,10 +196,28 @@ impl<'a> SettingsPage<'a> {
             "settings/show_performance_tab",
             g.show_performance_tab,
         ));
-        s.add(
-            screen.section(Some(Frontend("Frame pacing"))),
-            stream::PACING,
-        );
+        let rows = screen.section(Some(Frontend("Frame pacing")));
+        s.add(rows, stream::PACING);
+        #[cfg(feature = "switch-display-clock")]
+        if !self.caps.desktop {
+            // Directly below the pacing mode it works with.
+            let at = rows
+                .iter()
+                .position(|r| r.field == LowLatency)
+                .map_or(rows.len(), |i| i + 1);
+            rows.insert(
+                at,
+                Row::new(
+                    VsyncAlignedPacing,
+                    Frontend("VSync-aligned pacing"),
+                    Control::Toggle(g.vsync_aligned_pacing),
+                )
+                .with_default(
+                    settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
+                    Frontend("Default: {}. Applies to all profiles."),
+                ),
+            );
+        }
         let rows = screen.section(Some(Frontend("Frame buffering")));
         rows.push(Row::new(
             JitterBuffer,
@@ -243,19 +261,21 @@ impl<'a> SettingsPage<'a> {
                 ),
             ]);
             screen.section(Some(Frontend("Display"))).extend([
+                // Saved as an opt-out, shown the positive way round.
                 Row::new(
-                    TripleBufferHelp,
-                    Frontend("On by default · Disable if video judders · Reconnect to apply"),
-                    Control::ReadOnly(None),
-                ),
+                    TripleBuffering,
+                    Frontend("Use triple buffering"),
+                    Control::Toggle(!g.disable_triple_buffer),
+                )
+                .with_help(Frontend("On by default. Turn off for testing.")),
                 Row::new(
-                    DisableTripleBuffer,
-                    Frontend("Disable triple buffer"),
-                    Control::Toggle(g.disable_triple_buffer),
+                    EarlyImageAcquisition,
+                    Frontend("Acquire images early at startup"),
+                    Control::Toggle(g.early_image_acquisition),
                 ),
                 Row::new(
                     DisplayQueueRecoveryHelp,
-                    Frontend("May skip one decoded frame if the queue stays backed up"),
+                    Frontend("May skip a frame, then check whether the delay dropped"),
                     Control::ReadOnly(None),
                 ),
                 Row::new(
@@ -306,6 +326,16 @@ impl<'a> SettingsPage<'a> {
         let rows = screen.section(Some(K("artemis/settings/presentation")));
         s.add(rows, &[Scale]);
         let z = self.settings.zoom_pan.normalized();
+        let pan = |field, title, value: f32| {
+            Row::new(
+                field,
+                Frontend(title),
+                Control::Slider {
+                    progress: (value + 1.) / 2.,
+                    detail: format!("{value:.2}"),
+                },
+            )
+        };
         rows.extend([
             Row::slider(
                 Zoom,
@@ -313,18 +343,8 @@ impl<'a> SettingsPage<'a> {
                 (z.zoom - 1.) / 3.,
                 format!("{:.1}x", z.zoom),
             ),
-            Row::slider(
-                PanX,
-                "artemis/overlay/pan_x",
-                (z.pan_x + 1.) / 2.,
-                format!("{:.2}", z.pan_x),
-            ),
-            Row::slider(
-                PanY,
-                "artemis/overlay/pan_y",
-                (z.pan_y + 1.) / 2.,
-                format!("{:.2}", z.pan_y),
-            ),
+            pan(PanX, "Horizontal pan", z.pan_x),
+            pan(PanY, "Vertical pan", z.pan_y),
         ]);
         s.add(rows, &[RememberZoom]);
         rows.push(Row::action(ResetZoom, K("artemis/settings/reset_zoom_pan")));
@@ -573,7 +593,10 @@ impl<'a> SettingsPage<'a> {
             (SpikeBuffer, Toggle(v)) => g.spike_buffer = v,
             (GradualRelease, Toggle(v)) => g.gradual_release = v,
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
-            (DisableTripleBuffer, Toggle(v)) => g.disable_triple_buffer = v,
+            (TripleBuffering, Toggle(v)) => g.disable_triple_buffer = !v,
+            (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
+            #[cfg(feature = "switch-display-clock")]
+            (VsyncAlignedPacing, Toggle(v)) => g.vsync_aligned_pacing = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
@@ -615,16 +638,11 @@ impl<'a> SettingsPage<'a> {
             #[cfg(feature = "switch-usb-probe")]
             (UsbProbe, Activate) => return Ok(Effect::Action(field)),
             (UploadLogs | ClearLogs, Activate) => return Ok(Effect::Action(field)),
-            (Zoom | PanX | PanY, Slide(v)) => {
-                if field == Zoom {
-                    z.zoom = 1. + 3. * v;
-                } else if field == PanX {
-                    z.pan_x = v * 2. - 1.;
-                } else {
-                    z.pan_y = v * 2. - 1.;
-                }
+            (Zoom, Slide(v)) => {
+                z.zoom = 1. + 3. * v;
                 *z = z.normalized();
             }
+            (PanX | PanY, Slide(v)) => *z = z.with_pan(field == PanY, v * 2. - 1.),
             (ResetZoom, Activate) => *z = ZoomPan::default(),
             (f, e) => {
                 let p = &mut self.settings.stream;

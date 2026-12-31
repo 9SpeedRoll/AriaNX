@@ -151,7 +151,7 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
     if kind == Keyboard {
         return;
     }
-    let commands = matches!(kind, Commands | More).then(|| model.rows());
+    let commands = (kind == Commands).then(|| model.rows());
 
     for (i, row) in page.rows.iter_mut().enumerate() {
         let action = commands
@@ -174,30 +174,51 @@ pub fn overlay(c: &Catalog, model: &Overlay, page: &mut Page) {
             }
             _ => (),
         }
-        let touch = matches!(action, Some(Action::Touch));
-        translate(c, &mut row.label);
-        match kind {
-            // Only local hints and feedback are translatable. The other
-            // details can include a server command named "Restart server".
-            More if touch && matches!(row.detail.as_str(), "On" | "Off") => {
-                row.detail = c.overlay_touch_state(row.detail == "On").into();
+        if kind == Performance && row.label.starts_with("Delay recovery · Cooldown ") {
+            if let Some(s) = model.recovery_cooldown {
+                row.label = format!(
+                    "{} · {} {}:{:02}",
+                    c.frontend("Delay recovery"),
+                    c.frontend("Cooldown"),
+                    s / 60,
+                    s % 60
+                );
             }
-            More => {
-                if matches!(action, Some(Action::Open(Shortcuts | Commands)))
-                    || (action.is_some() && model.feedback_action() == action)
-                {
-                    translate(c, &mut row.detail);
+        } else {
+            translate(c, &mut row.label);
+        }
+        match kind {
+            Performance | Options if row.detail == "Reduce GPU delay" => {
+                translate(c, &mut row.detail)
+            }
+            Performance if row.detail.contains(" · Skipped ") => {
+                if let Some((status, count)) = row.detail.split_once(" · Skipped ") {
+                    row.detail =
+                        format!("{} · {} {count}", c.frontend(status), c.frontend("Skipped"));
                 }
             }
-            Performance
+            Performance | Benchmark
                 if matches!(
                     row.detail.as_str(),
-                    "Ready" | "Saved" | "Save failed" | "On" | "Off"
+                    "Ready"
+                        | "Saving..."
+                        | "Saved"
+                        | "Save failed"
+                        | "On"
+                        | "Off"
+                        | "Simple"
+                        | "Detailed"
+                        | "Watching"
+                        | "Checking"
+                        | "Delay detected"
+                        | "Delay cleared"
+                        | "Waiting to retry"
+                        | "Unavailable"
                 ) =>
             {
                 translate(c, &mut row.detail)
             }
-            Performance | Diagnostics | Keyboard => (),
+            Performance | Benchmark | Diagnostics | Keyboard => (),
             _ => translate(c, &mut row.detail),
         }
     }

@@ -981,6 +981,42 @@ fn usb_escape_opens_once_after_two_seconds() {
 }
 
 #[test]
+fn host_taps_follow_control_liveness_with_an_unchanged_video_viewport() {
+    let d = Fake::default();
+    let p = Profile {
+        pointer_mode: settings::PointerMode::Multitouch,
+        ..Default::default()
+    };
+    let mut input = d.session(&Settings::default(), &p);
+    let silent = Arc::new(AtomicBool::new(false));
+    input.watch_link(silent.clone());
+    let mut sample = |ms, points: &[[u32; 2]]| {
+        d.touch(points);
+        input.sample(ms);
+        forward_at(&mut input, PEN_TOUCH_EVENTS, ms)
+            .0
+            .into_iter()
+            .filter_map(|packet| match packet {
+                Input::Touch { phase, .. } => Some(phase),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let finger = &[[640, 360]];
+    sample(0, &[]);
+    assert_eq!(sample(800, finger), [TouchPhase::Down]);
+    assert_eq!(sample(850, &[]), [TouchPhase::Up]);
+    silent.store(true, Ordering::Relaxed);
+    sample(1000, &[]);
+    assert!(sample(1100, finger).is_empty());
+    assert!(sample(1150, &[]).is_empty());
+    silent.store(false, Ordering::Relaxed);
+    assert!(sample(1200, &[]).is_empty());
+    assert_eq!(sample(1300, finger), [TouchPhase::Down]);
+    assert_eq!(sample(1350, &[]), [TouchPhase::Up]);
+}
+
+#[test]
 fn a_silent_host_gets_one_release_and_then_only_the_current_state() {
     let d = Fake::default();
     d.players(&[[Button::A].into()]);

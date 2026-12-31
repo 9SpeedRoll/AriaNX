@@ -141,7 +141,8 @@ mod native {
             } else {
                 bounded_text(&r.initial, r.limit)
             })?;
-            let flags = u32::from(r.numeric) | (u32::from(r.sensitive) << 1);
+            let flags =
+                u32::from(r.numeric) | (u32::from(r.sensitive) << 1) | (u32::from(r.signed) << 2);
             let mut output = Zeroizing::new([0u8; 4096]);
             // SAFETY: UTF-8 strings are NUL terminated and borrowed only for
             // this call. The output buffer covers libnx's full UTF-16 response.
@@ -201,7 +202,10 @@ fn keyboard_text(applets: &mut impl Applets, r: &KeyboardRequest) -> Result<Repl
         if text.len() > 4 * r.limit
             || text.chars().count() > r.limit
             || text.chars().any(char::is_control)
-            || (r.numeric && !text.bytes().all(|b| b.is_ascii_digit()))
+            || (r.numeric
+                && !text
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (r.signed && b"-.".contains(&b))))
         {
             text.zeroize();
             return Err("Invalid keyboard entry".into());
@@ -468,6 +472,7 @@ impl Picker {
                 }
                 Entry::Export => {
                     let request = KeyboardRequest {
+                        signed: false,
                         title: menu.text("artemis/settings/export_filename").into(),
                         hint: String::new(),
                         initial: self.request.suggested.into(),
@@ -512,6 +517,7 @@ fn menu_display(menu: &Menu) -> Page {
         view.rows.iter().map(|item| Row {
             label: item.title.clone(),
             detail: item.value.clone(),
+            help: item.help.clone(),
             disabled: !item.enabled,
             percent: item.percent,
             toggle: item.toggle,
@@ -802,6 +808,7 @@ impl LayoutEditor {
                         return Err("Layout unavailable".into());
                     };
                     let req = KeyboardRequest {
+                        signed: false,
                         title: menu.text("mapping_layout_editor/rename_title").into(),
                         hint: String::new(),
                         initial: clean(&layout.title).chars().take(20).collect(),
@@ -1083,7 +1090,9 @@ impl Preferences {
                 }
                 return Ok(Outcome::Stay);
             }
-            Action::Favorite(_) | Action::ScrollTabs(_) => return Ok(Outcome::Stay),
+            Action::Favorite(_) | Action::ScrollTabs(_) | Action::RowButton(..) => {
+                return Ok(Outcome::Stay)
+            }
             Action::Focus(i) | Action::Activate(i) | Action::Adjust(i, _) => {
                 let enabled = match &mut self.dialog {
                     Some(Dialog::Files(p)) if i < p.entries.len() => {
@@ -1326,6 +1335,36 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(all(feature = "switch-display-clock", not(target_os = "horizon")))]
+    fn vsync_setting_previews() {
+        use artemis_display::{Frame, Mode, Renderer};
+        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+            return;
+        };
+        let mut t = Test::new("vsync-preview");
+        let mut renderer = Renderer::default();
+        for (locale, _) in &artemis_locale::APP_LOCALES[1..] {
+            t.lib.settings.global.app_locale = (*locale).into();
+            for on in [true, false] {
+                t.lib.settings.global.vsync_aligned_pacing = on;
+                let mut p = Preferences::settings(&t.lib).unwrap();
+                p.menu.select_tab(2);
+                t.focus(&mut p, Field::VsyncAlignedPacing);
+                for mode in [Mode::Handheld, Mode::Docked] {
+                    let mut frame = Frame::new(mode);
+                    renderer.draw(&mut frame, &p.display());
+                    let state = if on { "on" } else { "off" };
+                    let file = format!("vsync-home-{state}-{locale}-{}.png", mode.dimensions().1);
+                    let path = std::path::Path::new(&dir).join(file);
+                    frame
+                        .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
     // Render the real controls with example settings, without reading a user's library.
     #[test]
     #[cfg(not(target_os = "horizon"))]
@@ -1357,6 +1396,151 @@ mod tests {
                 .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
                 .unwrap();
         }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "horizon"))]
+    fn triple_buffer_previews() {
+        use artemis_display::{Frame, Mode, Renderer};
+        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+            return;
+        };
+        let mut t = Test::new("triple-buffer-preview");
+        let mut renderer = Renderer::default();
+        for (locale, _) in &artemis_locale::APP_LOCALES[1..] {
+            t.lib.settings.global.app_locale = (*locale).into();
+            let mut p = Preferences::settings(&t.lib).unwrap();
+            p.menu.select_tab(2);
+            for (state, field) in [
+                ("focused", Field::TripleBuffering),
+                ("unfocused", Field::AutoDisplayQueueRecovery),
+            ] {
+                t.focus(&mut p, field);
+                for mode in [Mode::Handheld, Mode::Docked] {
+                    let mut frame = Frame::new(mode);
+                    renderer.draw(&mut frame, &p.display());
+                    let height = mode.dimensions().1;
+                    let file = format!("after-{state}-{locale}-{height}.png");
+                    let path = std::path::Path::new(&dir).join(file);
+                    frame
+                        .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "horizon"))]
+    fn pan_settings_previews() {
+        use artemis_display::{Frame, Mode, Renderer};
+        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
+            return;
+        };
+        let mut t = Test::new("pan-preview");
+        t.lib.settings.stream.remember_zoom_pan = true;
+        let mut renderer = Renderer::default();
+        for (locale, zoom) in [("en-US", 4.), ("en-US", 1.), ("de", 1.), ("ja", 1.)] {
+            t.lib.settings.global.app_locale = locale.into();
+            t.lib.settings.zoom_pan.zoom = zoom;
+            let mut p = Preferences::settings(&t.lib).unwrap();
+            for (name, field) in [("horizontal", Field::PanX), ("vertical", Field::PanY)] {
+                t.focus(&mut p, field);
+                if zoom > 1. {
+                    t.platform.keyboard = Some(Reply::Submitted("-0.25".into()));
+                }
+                t.stay(&mut p, &[A]);
+                for mode in [Mode::Handheld, Mode::Docked] {
+                    let mut frame = Frame::new(mode);
+                    renderer.draw(&mut frame, &p.display());
+                    let state = if zoom > 1. { "zoomed" } else { "1x" };
+                    let file = format!(
+                        "settings-pan-{name}-{state}-{locale}-{}.png",
+                        mode.dimensions().1
+                    );
+                    let path = std::path::Path::new(&dir).join(file);
+                    frame
+                        .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn typed_pan_works_by_pad_and_touch_and_survives_a_restart() {
+        let mut t = Test::new("typed-pan");
+        t.lib.settings.stream.remember_zoom_pan = true;
+        t.lib.settings.zoom_pan.zoom = 4.;
+        let id = t.lib.profiles.create("Travel", None);
+        t.lib.profiles.select_for_host("pc.local", &id);
+        let profiles = t.lib.profiles.clone();
+        let stream = t.lib.settings.stream.clone();
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.focus(&mut p, Field::PanX);
+        let row = p.display().selected;
+        let shown = |p: &Preferences, row: usize| p.display().rows[row].detail.clone();
+        // Left, Right and the track still slide in place.
+        t.stay(&mut p, &[1 << 14]);
+        assert_eq!(shown(&p, row), "0.02");
+        assert_eq!(t.touch(&mut p, Action::Slide(row, 625)), Outcome::Stay);
+        assert_eq!(shown(&p, row), "0.25");
+        // A opens the number pad. Values are limited and rounded.
+        for (typed, expected) in [
+            ("-0.13", "-0.13"),
+            ("0,1", "0.10"),
+            (".256", "0.26"),
+            ("1", "0.75"),
+            ("-9", "-0.75"),
+            ("0", "0.00"),
+            ("0.07", "0.07"),
+        ] {
+            t.platform.keyboard = Some(Reply::Submitted(typed.into()));
+            // The keyboard applet accepts only the pad's own symbols.
+            if typed.contains(',') {
+                assert!(t.send(&mut p, A).is_err());
+                continue;
+            }
+            t.stay(&mut p, &[A]);
+            assert_eq!(shown(&p, row), expected, "{typed}");
+            assert_eq!(p.display().selected, row);
+        }
+        t.platform.keyboard = Some(Reply::Cancelled);
+        t.stay(&mut p, &[A]);
+        t.platform.keyboard = Some(Reply::Submitted("-.-".into()));
+        t.stay(&mut p, &[A]);
+        assert_eq!(p.display().footer, "-0.75 ... 0.75");
+        assert_eq!(shown(&p, row), "0.07");
+        t.stay(&mut p, &[1 << 12]);
+        assert_eq!(shown(&p, row), "0.05");
+        // Tapping the other axis's label opens the same pad.
+        t.platform.keyboard = Some(Reply::Submitted("-0.03".into()));
+        t.tap(&mut p, row + 1);
+        assert_eq!(shown(&p, row), "0.05");
+        assert_eq!(shown(&p, row + 1), "-0.03");
+        // Nothing is saved until Plus commits the draft.
+        assert_eq!(t.lib.settings.zoom_pan.pan_x, 0.);
+        assert_eq!(t.send(&mut p, PLUS).unwrap(), Outcome::Saved(vec![]));
+        let saved = Library::open(&t.home).unwrap();
+        let z = saved.settings.zoom_pan;
+        assert_eq!((z.zoom, z.pan_x, z.pan_y), (4., 0.05, -0.03));
+        assert_eq!(saved.settings.stream, stream);
+        assert_eq!(t.lib.profiles, profiles);
+
+        // At 1x there is nothing to move, so say why instead.
+        t.lib.settings.zoom_pan = Default::default();
+        let mut p = Preferences::settings(&t.lib).unwrap();
+        t.focus(&mut p, Field::PanY);
+        t.stay(&mut p, &[A]);
+        assert_eq!(p.display().footer, "Zoom in to move the picture");
+        // Profiles only choose whether to remember the view.
+        let mut editor = Preferences::profiles_at(&t.lib, 0, ProfileAction::Edit).unwrap();
+        t.focus(&mut editor, Field::RememberZoom);
+        assert!(!editor
+            .display()
+            .rows
+            .iter()
+            .any(|r| r.label.ends_with(" pan")));
     }
 
     #[test]

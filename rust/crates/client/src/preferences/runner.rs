@@ -2,6 +2,7 @@
 //! translating A/B or Plus before capture would change the saved binding.
 use super::*;
 use crate::logging::Logging;
+use crate::nav_repeat::Room;
 use artemis_ui::Field;
 #[path = "maintenance.rs"]
 mod maintenance;
@@ -92,8 +93,9 @@ pub(crate) fn run(
     match sidebar.destination {
         Some(Destination::Browser(index)) => {
             crate::switch::update_network(ui);
-            ui.touch(Action::Tab(index))
+            ui.return_to_browser_tab(index, sidebar.bottom)
         }
+        Some(Destination::Benchmarks) => crate::switch::benchmarks(ui, window),
         Some(Destination::About) => crate::switch::about(ui, window),
         #[cfg(feature = "switch-usb-probe")]
         Some(Destination::Usb(link)) => {
@@ -109,6 +111,8 @@ pub(crate) fn run(
 
 trait Surface: Applets {
     fn show_page(&mut self, page: &Page) -> bool;
+    /// Set where a held direction may still move on the page just shown.
+    fn limit(&mut self, _: Room) {}
     fn redraw_slider(&mut self, page: &Page) -> bool {
         self.show_page(page)
     }
@@ -124,6 +128,9 @@ trait Surface: Applets {
 impl Surface for Window {
     fn show_page(&mut self, page: &Page) -> bool {
         self.show(page)
+    }
+    fn limit(&mut self, room: Room) {
+        Window::limit(self, room);
     }
     fn redraw_slider(&mut self, page: &Page) -> bool {
         // Window::show cancels outstanding touches on a page replacement.
@@ -299,6 +306,8 @@ fn drive_with_sidebar<S: Surface>(
             if !screen.print_console(&menu.render()) {
                 return Ok(false);
             }
+        } else if menu.dialog.is_none() {
+            screen.limit(Room::enabled(&page));
         }
         let outcome = loop {
             #[cfg(all(target_os = "horizon", feature = "switch-media"))]
@@ -327,10 +336,12 @@ fn drive_with_sidebar<S: Surface>(
                     .is_some_and(|r| !r.disabled && r.percent.is_some());
             let action = if slider
                 && match edge {
-                    Some(Action::Buttons(keys)) => matches!(
-                        physical_command(keys, library),
-                        Command::Left | Command::Right | Command::Accept
-                    ),
+                    Some(Action::Buttons(keys)) => match physical_command(keys, library) {
+                        Command::Left | Command::Right => true,
+                        // A press that closed the number pad must not reopen it.
+                        Command::Accept => !menu.menu.types_value(),
+                        _ => false,
+                    },
                     None => true,
                     _ => false,
                 } {

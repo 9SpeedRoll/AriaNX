@@ -106,6 +106,8 @@ fn live(l: &Library) -> Live {
         mouse_hold: 0,
         fps_position: 0,
         show_fps: l.settings.show_fps,
+        detailed_stats: l.settings.detailed_stats,
+        display_clock: None,
         logs: false,
         debug: false,
         hints: false,
@@ -387,11 +389,16 @@ fn fps_visibility_survives_relaunch_with_or_without_a_profile() {
             let mut session = LiveSettings::new(&l, 0).unwrap();
             let mut v = live(&l);
             v.show_fps = visible;
+            v.detailed_stats = visible;
             v.fps_position = 7;
-            session.record([Action::ShowFps, Action::FpsPosition].into_iter(), &v);
+            session.record(
+                [Action::ShowFps, Action::FpsPosition, Action::StatsDetail].into_iter(),
+                &v,
+            );
             session.save(&mut l).unwrap();
             l = home.reload();
             assert_eq!(l.settings.show_fps, visible);
+            assert_eq!(l.settings.detailed_stats, visible);
             assert_eq!(l.settings.fps_position, Some(7));
         }
     }
@@ -436,4 +443,29 @@ fn stale_binding_cannot_redirect_an_override_to_the_global_keyboard() {
     assert!(session.save(&mut l).is_err());
     assert_eq!(l.settings.stream.keyboard_type, 2);
     assert_eq!(before, home.files());
+}
+
+#[test]
+fn stepped_pan_is_remembered_globally_but_never_from_a_bound_profile() {
+    for bound in [false, true] {
+        let (home, mut l) = Home::open();
+        if bound {
+            bind(&mut l, true);
+        }
+        let mut v = live(&l);
+        v.profile.remember_zoom_pan = true;
+        let before = home.files();
+        let start = l.settings.zoom_pan;
+        v.zoom = v.zoom.nudge_pan(false, 1).nudge_pan(true, -10);
+        let mut session = LiveSettings::new(&l, 0).unwrap();
+        session.record([Action::PanX, Action::PanY].into_iter(), &v);
+        session.save(&mut l).unwrap();
+        let saved = home.reload().settings.zoom_pan;
+        if bound {
+            assert_eq!(saved, start);
+            assert_eq!(home.files(), before);
+        } else {
+            assert_eq!((saved.pan_x, saved.pan_y), (0.26, 0.));
+        }
+    }
 }

@@ -2,6 +2,7 @@
 //! belong to Moonlight's clock and are only subtracted from each other.
 
 use alloc::collections::VecDeque;
+use artemis_benchmark::Arrived;
 pub use artemis_benchmark::{Benchmark, DisplaySettings, LiteStatus, StreamSnapshot};
 use artemis_stream::DecodeUnit;
 use artemis_video::stats::{DecoderStats, Pipeline};
@@ -97,8 +98,65 @@ pub struct Metrics {
     pub frame_loss_percent: f64,
 }
 
+/// The newest received pictures, about half a second at 120 FPS. A late one is
+/// explained by what arrived since the picture shown before it.
+struct Received {
+    ring: [Arrived; 64],
+    next: usize,
+    /// Times come from the transport clock, as in saved recordings.
+    native: bool,
+}
+
+impl Default for Received {
+    fn default() -> Self {
+        let none = Arrived {
+            number: -1,
+            ..Default::default()
+        };
+        Self {
+            ring: [none; 64],
+            next: 0,
+            native: false,
+        }
+    }
+}
+
+impl Received {
+    fn push(&mut self, unit: &Transport) {
+        // `submitted` also holds any delay on the way into this client, which
+        // is not the network's. Never compare times from the two clocks.
+        let native = unit.enqueue_us != 0;
+        if native != self.native {
+            *self = Self {
+                native,
+                ..Self::default()
+            };
+        }
+        self.ring[self.next] = Arrived {
+            number: i64::from(unit.number),
+            ready_us: if native {
+                unit.enqueue_us as i64
+            } else {
+                unit.submitted.as_micros() as i64
+            },
+            rtp: unit.rtp_timestamp,
+            host_us: i64::from(unit.host_latency_tenths_ms) * 100,
+            // Repairs are only counted between two telemetry samples.
+            repaired: false,
+        };
+        self.next = (self.next + 1) % self.ring.len();
+    }
+
+    #[cfg(any(test, feature = "ffmpeg"))]
+    fn iter(&self) -> impl Iterator<Item = Arrived> + '_ {
+        let (newer, older) = self.ring.split_at(self.next);
+        older.iter().chain(newer).copied()
+    }
+}
+
 pub(super) struct Telemetry {
     epoch: Instant,
+    received: Received,
     congestion: congestion::Congestion,
     delivery: artemis_video::delivery::Delivery,
     timings: Timings,
@@ -125,6 +183,7 @@ impl Telemetry {
     pub(super) fn new() -> Self {
         Self {
             epoch: Instant::now(),
+            received: Default::default(),
             congestion: Default::default(),
             delivery: Default::default(),
             timings: Timings::default(),
@@ -149,6 +208,7 @@ impl Telemetry {
         self.catch_up = Default::default();
         // One channel is one session. Keep startup offsets relative to channel
         // creation, including time spent negotiating the initial connection.
+        self.received = Default::default();
         self.delivery.reset_window();
         self.decoder = DecoderStats::new(fps);
         self.metrics.network = None;
@@ -183,6 +243,7 @@ impl Telemetry {
         // An IDR request changes decoder generation but the viewer still
         // sees one continuous stall. Break the interval chain only on stop
         // or reconfiguration. Completed gaps stay until the log is taken.
+        self.received = Default::default();
         self.delivery.reset_window();
         self.metrics.last_received = None;
         self.metrics.last_decoded = None;
@@ -217,6 +278,7 @@ impl Telemetry {
             .timings
             .arrival(&mut self.catch_up, self.metrics.last_received, unit);
         self.metrics.last_received = Some(*unit);
+        self.received.push(unit);
         if unit.host_latency_tenths_ms != 0 {
             self.host_samples += 1;
             let mean = self.metrics.host_latency_ms.get_or_insert(0.0);
@@ -306,3 +368,73 @@ impl core::fmt::Display for Log {
 pub(crate) mod owner;
 #[cfg(feature = "ffmpeg")]
 pub use owner::{Decoded, ScheduledFrame};
+
+#[cfg(test)]
+mod received_tests {
+    use super::*;
+    use artemis_benchmark::{Cause, LinkSample, Origin, Shown};
+    use std::vec::Vec;
+
+    /// 60 FPS on time, except for picture 30. Returns the live cause and the
+    /// one a recording of the same pictures gives.
+    fn causes(handoff_us: u64, network_us: u64, native: bool) -> [Cause; 2] {
+        let mut ring = Received::default();
+        let mut saved = Vec::new();
+        let mut shown = Vec::new();
+        for i in 0..=30u64 {
+            let late = |us| if i == 30 { us } else { 0 };
+            // The transport clock starts earlier than this client's.
+            let arrived = 1_000_000 + i * 16_667 + late(network_us);
+            let submitted = arrived + 200 + late(handoff_us);
+            let unit = Transport {
+                number: 100 + i as i32,
+                rtp_timestamp: (i * 1500) as u32,
+                host_latency_tenths_ms: 30,
+                enqueue_us: if native { arrived + 77_000_000 } else { 0 },
+                submitted: Duration::from_micros(submitted),
+                ..Default::default()
+            };
+            ring.push(&unit);
+            saved.push(Arrived {
+                number: i64::from(unit.number),
+                ready_us: unit.enqueue_us as i64,
+                rtp: unit.rtp_timestamp,
+                host_us: 3000,
+                repaired: false,
+            });
+            shown.push(Shown {
+                number: i64::from(unit.number),
+                ready_us: submitted as i64,
+                at_us: submitted as i64 + 8000,
+            });
+        }
+        let cause = |arrivals: Vec<Arrived>| {
+            let none: [LinkSample; 0] = [];
+            Origin::find(16_667, shown[29], shown[30], arrivals).cause(none.iter())
+        };
+        [cause(ring.iter().collect()), cause(saved)]
+    }
+
+    #[test]
+    fn a_slow_handoff_is_processing_live_and_in_the_recording() {
+        assert_eq!(causes(50_000, 0, true), [Cause::Processing; 2]);
+        assert_eq!(causes(0, 50_000, true), [Cause::Waiting; 2]);
+        // Without native times the submission is the best there is.
+        assert_eq!(causes(0, 50_000, false)[0], Cause::Waiting);
+    }
+
+    #[test]
+    fn a_clock_change_starts_the_history_again() {
+        let mut ring = Received::default();
+        for (number, enqueue_us) in [(1, 0), (2, 0), (3, 9_000_000)] {
+            ring.push(&Transport {
+                number,
+                enqueue_us,
+                ..Default::default()
+            });
+        }
+        let kept: Vec<_> = ring.iter().filter(|a| a.number >= 0).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].number, kept[0].ready_us), (3, 9_000_000));
+    }
+}

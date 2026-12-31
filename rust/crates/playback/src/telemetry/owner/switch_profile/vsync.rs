@@ -12,6 +12,7 @@ mod combos;
 mod fast;
 mod floor;
 mod hitches;
+mod queue_wait;
 mod rates;
 
 /// Submission to the latest point that still makes a flip.
@@ -357,7 +358,7 @@ fn run(name: &str, sources: &[Vec<Pic>], hz: f64, policy: Policy, stalls: bool) 
     );
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Net {
     Clean,
     Jitter,

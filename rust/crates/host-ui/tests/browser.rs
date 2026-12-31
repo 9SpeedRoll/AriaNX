@@ -299,6 +299,48 @@ fn switch_root_swipes_reveal_all_tabs_without_activating_them() {
 }
 
 #[test]
+fn selecting_a_visible_host_keeps_the_same_sidebar_rows_under_the_finger() {
+    use artemis_display::{Action, Touch};
+    let mut f = Fixture::new();
+    for i in 0..12 {
+        f.hosts.upsert(Host {
+            address: format!("pc{i}.local"),
+            ..Default::default()
+        });
+    }
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut ui = Browser::default();
+    ui.prepare_switch(m, false);
+    let mut page = ui.display(m, "");
+    let mut finger = Touch::default();
+    finger.sample(&mut page, Some((120, 490)));
+    finger.sample(&mut page, Some((120, 140)));
+    let swipe = finger.sample(&mut page, None).unwrap();
+    assert_eq!(swipe, Action::ScrollTabs(11));
+    ui.touch(swipe, m);
+    for (y, host) in [(210, 6), (140, 5), (560, 11)] {
+        let mut page = ui.display(m, "");
+        finger.sample(&mut page, Some((120, y)));
+        let tap = finger.sample(&mut page, None).unwrap();
+        assert_eq!(ui.touch(tap, m), Some(Effect::InspectHost(host)));
+        let page = ui.display(m, "");
+        assert_eq!((page.tab, page.tab_focus), (host, None));
+        assert_eq!(page.hit_test(120, 140), Some(Action::Tab(5)));
+        assert_eq!(page.hit_test(120, 560), Some(Action::Tab(11)));
+    }
+    assert_eq!(pad(&mut ui, R, m), Some(Effect::InspectHost(12)));
+    assert_eq!(ui.display(m, "").hit_test(120, 560), Some(Action::Tab(12)));
+    for key in [B, UP] {
+        assert_eq!(pad(&mut ui, key, m), None);
+    }
+    assert_eq!(pad(&mut ui, A, m), Some(Effect::InspectHost(11)));
+    assert_eq!(ui.display(m, "").hit_test(120, 560), Some(Action::Tab(12)));
+}
+
+#[test]
 fn sidebar_accepts_sticks_and_shoulders_and_never_runs_actions_on_focus() {
     use artemis_display::Action;
     let mut f = Fixture::new();
@@ -1519,6 +1561,34 @@ fn minus_quits_only_the_selected_running_card_after_confirmation() {
     assert_eq!(
         ui.controller(A, f.model(), &mut page),
         Some(Effect::Quit { host: 0, app_id: 1 })
+    );
+}
+
+#[test]
+fn benchmarks_follow_the_settings_only_where_the_client_has_the_page() {
+    let f = Fixture::new();
+    let m = Model {
+        apps: None,
+        ..f.model()
+    };
+    let mut b = Browser::default();
+    b.prepare_switch(m, true);
+    assert_eq!(b.switch_benchmarks_tab(), None);
+    let settings = b.switch_settings_tabs().unwrap();
+    let mut b = Browser::default();
+    b.show_benchmarks(true);
+    b.prepare_switch(m, true);
+    assert_eq!(b.switch_settings_tabs(), Some(settings.clone()));
+    assert_eq!(b.switch_benchmarks_tab(), Some(settings.end));
+    let tabs = b.display(m, "").tabs;
+    assert_eq!(tabs[settings.end..], ["Benchmarks", "About"]);
+    assert_eq!(
+        b.touch(artemis_display::Action::Tab(settings.end), m),
+        Some(Effect::Benchmarks)
+    );
+    assert_eq!(
+        b.touch(artemis_display::Action::Tab(settings.end + 1), m),
+        Some(Effect::About)
     );
 }
 

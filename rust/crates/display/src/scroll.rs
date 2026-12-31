@@ -24,6 +24,12 @@ impl Page {
         self.scroll
     }
 
+    /// Logical pixels above the viewport of a list.
+    pub fn scrolled(&self) -> usize {
+        let offset = self.content_scroll().map_or(0, |p| p.offset);
+        self.bottom_line().saturating_sub(self.min_bottom()) * crate::layout::LIST_PITCH + offset
+    }
+
     /// Stop on the nearest visible row without activating an offscreen item.
     pub fn stop_scroll(&mut self) -> Option<Action> {
         self.scroll.take()?.finish(self)
@@ -74,7 +80,7 @@ impl Position {
             };
         }
         match page.layout {
-            Layout::List => 75,
+            Layout::List => crate::layout::LIST_PITCH,
             Layout::Overlay => page.overlay_rows().1,
             Layout::Grid => 264,
         }

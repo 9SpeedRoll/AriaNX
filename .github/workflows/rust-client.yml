@@ -2,8 +2,14 @@ name: Rust client
 
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Test platform (Windows includes native loopback)
+        type: choice
+        default: windows-latest
+        options: [windows-latest, ubuntu-latest, macos-latest, all]
   pull_request:
-    branches: [main]
+    branches: [main, devel]
     paths:
       - 'rust/**'
       - 'app/src/**'
@@ -14,7 +20,7 @@ on:
       - 'patches/moonlight-common-c-netbird-ports.patch'
       - '.github/workflows/rust-client.yml'
   push:
-    branches: [main]
+    branches: [main, devel]
     paths:
       - 'rust/**'
       - 'app/src/**'
@@ -41,7 +47,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: >-
+          ${{ fromJSON(inputs.platform == 'all'
+              && '["windows-latest","ubuntu-latest","macos-latest"]'
+              || format('["{0}"]', inputs.platform || 'windows-latest')) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
@@ -56,7 +65,8 @@ jobs:
       - run: cargo +stable test --locked --manifest-path switch/probe/Cargo.toml --lib
       - run: cargo +stable test --locked -p artemis-client --features switch-tls
       - name: Check Switch build variants and probe isolation
-        if: runner.os == 'Linux'
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        shell: bash
         run: bash switch/check-options.sh
       - name: Check Switch HID and console cleanup
         if: runner.os == 'Windows'
@@ -92,6 +102,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
 
   native-loopback:
+    if: "!inputs.platform || inputs.platform == 'windows-latest' || inputs.platform == 'all'"
     runs-on: windows-latest
     timeout-minutes: 35
     steps:

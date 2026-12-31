@@ -10,6 +10,48 @@ const COOLDOWN_US: u64 = 10_000_000;
 /// Give up on this renderer if redraws never bring in the third image.
 const ATTEMPTS: u8 = 3;
 
+/// One bounded attempt per new triple-buffered renderer. Inspect presented
+/// images, never just an acquired image that might not be submitted.
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
+pub(crate) struct Startup {
+    last: [Option<u8>; 2],
+    pub(crate) requests: u8,
+    pub(crate) rotating: bool,
+    pub(crate) stopped: bool,
+    /// Presented image, requested image, nanoseconds since Present returned.
+    pub(crate) attempts: [Option<(u8, u8, u64)>; 8],
+}
+
+impl Startup {
+    pub(crate) fn after_present<E>(
+        &mut self,
+        image: Option<u8>,
+        reserve: impl FnOnce() -> Result<Option<(u8, u64)>, E>,
+    ) -> Result<(), E> {
+        if self.stopped {
+            return Ok(());
+        }
+        let Some(slot @ 0..=2) = image else {
+            self.stopped = true;
+            return Ok(());
+        };
+        let [a, b] = self.last;
+        self.rotating = matches!((a,b), (Some(x),Some(y)) if x != y && x != slot && y != slot);
+        self.last = [b, Some(slot)];
+        if self.rotating || self.requests as usize >= self.attempts.len() {
+            self.stopped = true;
+        } else {
+            self.stopped = true;
+            if let Some((next, ns)) = reserve()? {
+                self.attempts[self.requests as usize] = Some((slot, next, ns));
+                self.requests += 1;
+                self.stopped = false;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct ImageRotation {
     /// Frame, image and selection time of the last fresh submission.
@@ -90,6 +132,48 @@ impl ImageRotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_hands_back_on_three_presented_images_and_never_rearms() {
+        let mut s = Startup::default();
+        for image in [0, 1, 0, 2, 0, 1] {
+            s.after_present(Some(image), || Ok::<_, ()>(Some((2, 9_000))))
+                .unwrap();
+        }
+        assert!(s.rotating && s.stopped);
+        assert_eq!(s.requests, 3);
+        assert_eq!(s.attempts[1], Some((1, 2, 9_000)));
+        let mut reopened = Startup::default();
+        for image in [0, 1, 2] {
+            reopened
+                .after_present(Some(image), || Ok::<_, ()>(Some((2, 10_000))))
+                .unwrap();
+        }
+        assert_eq!(reopened.requests, 2);
+        assert!(reopened.rotating);
+    }
+
+    #[test]
+    fn bounded_requests_and_benign_ineligibility_are_distinct_from_device_errors() {
+        let mut s = Startup::default();
+        for image in (0..90).map(|i| i % 2) {
+            s.after_present(Some(image), || Ok::<_, ()>(Some((1, 12_000))))
+                .unwrap();
+        }
+        assert_eq!(s.requests, 8);
+        assert!(s.stopped && !s.rotating);
+        for slot in [None, Some(3), Some(0)] {
+            let mut s = Startup::default();
+            s.after_present(slot, || Ok::<_, ()>(None)).unwrap();
+            assert!(s.stopped);
+            s.after_present(Some(1), || -> Result<_, ()> { panic!() })
+                .unwrap();
+        }
+        assert_eq!(
+            Startup::default().after_present(Some(0), || Err("device")),
+            Err("device")
+        );
+    }
 
     /// Feed `count` frames and return the frames that asked for a redraw.
     fn run(

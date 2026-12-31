@@ -57,6 +57,7 @@ pub struct RuntimeMetadata {
     pub cpu_clock_hz: u32,
     pub gpu_clock_hz: u32,
     pub memory_clock_hz: u32,
+    pub wifi: Option<crate::WifiSignal>,
 }
 
 impl Default for RuntimeMetadata {
@@ -70,6 +71,7 @@ impl Default for RuntimeMetadata {
             cpu_clock_hz: 0,
             gpu_clock_hz: 0,
             memory_clock_hz: 0,
+            wifi: None,
         }
     }
 }
@@ -120,6 +122,21 @@ impl Report {
     pub fn timestamp(&self) -> String {
         DateTime::<Utc>::from(self.captured_at).to_rfc3339_opts(SecondsFormat::Secs, true)
     }
+}
+
+/// A short UTC label for a file named after its epoch second.
+pub fn utc_time(seconds: u64) -> String {
+    let at = i64::try_from(seconds)
+        .ok()
+        .and_then(|s| DateTime::<Utc>::from_timestamp(s, 0));
+    at.filter(|at| at.timestamp() < 253_402_300_800)
+        .map_or_else(
+            || "Unknown date".into(),
+            |at| {
+                let text = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+                format!("{} UTC", text[..19].replace('T', " "))
+            },
+        )
 }
 
 fn json_string(value: &str) -> String {
@@ -209,6 +226,20 @@ pub fn csv_header() -> String {
 }
 
 impl Report {
+    /// Preserve the legacy column positions and the original C++ row API.
+    pub fn to_csv(&self) -> String {
+        let mut header = csv_header();
+        let mut row = self.to_csv_row();
+        if let Some(wifi) = self.runtime.wifi {
+            header.pop();
+            row.pop();
+            header.push_str(",wifi_signal_bars,wifi_rssi_dbm\n");
+            let dbm = wifi.rssi_dbm.map(|v| v.to_string()).unwrap_or_default();
+            writeln!(row, ",{},{dbm}", wifi.bars).unwrap();
+        }
+        header + &row
+    }
+
     pub fn to_csv_row(&self) -> String {
         let p = &self.profile;
         let r = &self.runtime;
@@ -277,6 +308,15 @@ impl Report {
     pub fn to_json(&self) -> String {
         let p = &self.profile;
         let r = &self.runtime;
+        let wifi = r.wifi.map_or_else(String::new, |signal| {
+            let dbm = signal
+                .rssi_dbm
+                .map_or_else(|| "null".into(), |v| v.to_string());
+            format!(
+                ", \"wifi_signal_bars\": {}, \"wifi_rssi_dbm\": {dbm}",
+                signal.bars
+            )
+        });
         let s = &self.summary;
         let c = s.counters;
         let decoded = self.decoded_video.map_or_else(String::new, |v| {
@@ -291,7 +331,7 @@ impl Report {
             "{{\n{}",
             "  \"profile\": {{\"width\": {}, \"height\": {}, \"fps\": {}, \"bitrate_kbps\": {}, \"decoder_threads\": {}, \"codec\": {}}},\n",
             "  \"runtime\": {{\"platform\": {}, \"operation_mode\": \"{}\", \"battery_percent\": {}, \"battery_charging_enabled\": {}, ",
-            "\"cpu_clock_hz\": {}, \"gpu_clock_hz\": {}, \"memory_clock_hz\": {}}},\n",
+            "\"cpu_clock_hz\": {}, \"gpu_clock_hz\": {}, \"memory_clock_hz\": {}{}}},\n",
             "  \"summary\": {{\"duration_seconds\": {}, \"rendered_fps_mean\": {}, \"rendered_fps_p99\": {}, \"network_drop_percent\": {}, ",
             "\"receive_ms_p99\": {}, \"decode_ms_p99\": {}, \"client_processing_ms_p99\": {}, \"stability_score\": {}}},\n",
             "  \"stats\": {{\n",
@@ -302,7 +342,7 @@ impl Report {
             json_string(&r.platform), r.operation_mode.label(),
             r.battery_percent.map(i32::from).unwrap_or(-1),
             r.battery_charging_enabled.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
-            r.cpu_clock_hz, r.gpu_clock_hz, r.memory_clock_hz,
+            r.cpu_clock_hz, r.gpu_clock_hz, r.memory_clock_hz, wifi,
             number(s.duration_seconds), number(s.rendered_fps.mean), number(s.rendered_fps.p99),
             number(s.network_drop_percent), number(s.receive_ms.p99), number(s.decode_ms.p99),
             number(s.client_processing_ms.p99), number(s.stability_score),

@@ -13,12 +13,12 @@ mod switch;
 pub use artemis_settings::Theme;
 pub use canvas::{Art, Frame};
 pub use input::{Action, Touch};
-pub use layout::LIST_SLOTS;
+pub use layout::{LIST_PITCH, LIST_SLOTS};
 #[cfg(feature = "stream-startup")]
 pub use render::startup::StreamStart;
 pub use render::{
     link::{LinkPhase, LinkView},
-    Renderer,
+    theme_colors, Renderer,
 };
 pub use scroll::Position as ScrollPosition;
 #[cfg(switch)]
@@ -53,6 +53,8 @@ impl Mode {
 pub struct Row {
     pub label: String,
     pub detail: String,
+    /// Smaller muted text under the label. Only full-width list rows draw it.
+    pub help: String,
     pub art: Option<Art>,
     pub favorite: bool,
     /// Grid navigation tiles stay selectable without a favorite action.
@@ -61,6 +63,10 @@ pub struct Row {
     pub disabled: bool,
     /// Slider position, clamped to 0..=100 on display.
     pub percent: Option<u8>,
+    /// Buttons side by side, in place of the label. Empty for a normal row.
+    pub buttons: Vec<String>,
+    /// The one the controller would press.
+    pub button: usize,
     /// The next row carries on this row's text. They draw as one item.
     pub continued: bool,
     /// An on/off setting. PC frontends draw a switch in place of the value.
@@ -218,6 +224,22 @@ impl Page {
             scroll: None,
             qr: None,
         }
+    }
+    /// An empty list that scrolls by line. The caller draws over its rows.
+    /// Swipes, coasting and both ends then behave as on every other page.
+    pub fn reader(title: impl Into<String>, max_scroll: usize, line: usize) -> Self {
+        let lines = max_scroll.div_ceil(layout::LIST_PITCH);
+        let blank = Row {
+            disabled: true,
+            ..Default::default()
+        };
+        let mut page = Self::rows(title, vec![blank; lines + layout::LIST_SLOTS]);
+        page.selected = line.min(lines) + layout::LIST_SLOTS - 1;
+        page
+    }
+    /// The first line a reader settled on.
+    pub fn reader_line(&self) -> usize {
+        self.selected.saturating_sub(layout::LIST_SLOTS - 1)
     }
     /// Plain UTF-8 lines, with optional initial "> " focus marker.
     pub fn text(title: impl Into<String>, text: &str) -> Self {

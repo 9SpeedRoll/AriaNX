@@ -41,6 +41,7 @@ use std::{
     thread::JoinHandle,
 };
 
+mod autosave;
 mod comparison;
 pub(crate) use comparison::Search;
 #[cfg(any(test, feature = "stream-hud"))]
@@ -50,6 +51,8 @@ mod history;
 mod jobs;
 mod keyboard;
 mod network;
+#[cfg(any(test, feature = "stream-hud"))]
+mod results;
 pub(crate) mod sweep;
 mod trace;
 mod view;
@@ -101,6 +104,8 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
     catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
     model: Overlay,
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    spacing_fallback: bool,
     decoded_video: Option<bench::DecodedVideo>,
     owner: Option<u32>,
     changes: Vec<Action>,
@@ -112,6 +117,7 @@ pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     outcome: Outcome,
     view: view::View,
     capture: trace::Session,
+    saves: autosave::Saves,
     comparison: Option<comparison::Comparison>,
     pending_search: Option<Search>,
     silent_rotation: bool,
@@ -177,7 +183,10 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             outcome: Outcome::Continue,
             view: Default::default(),
             decoded_video: None,
+            #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+            spacing_fallback: false,
             capture: Default::default(),
+            saves: Default::default(),
             comparison: None,
             pending_search: None,
             silent_rotation: false,
@@ -236,6 +245,70 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub fn scale(&self) -> ScaleMode {
         scale_mode(&self.live().profile)
     }
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_display_clock(&mut self, enabled: bool) {
+        self.model.offer_display_clock(enabled);
+    }
+
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn offer_frame_recovery(&mut self) {
+        self.model.frame_recovery = true;
+    }
+
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn take_renderer_request(
+        &mut self,
+        input_lent: bool,
+    ) -> Option<artemis_overlay::Action> {
+        let (action, requested) = self.model.renderer_request?;
+        let restart = action != Action::SkipNextFrame;
+        let fresh = requested.elapsed() <= std::time::Duration::from_millis(500);
+        // Only a restart closes the menu and waits for gameplay to reclaim HID.
+        // Frame actions run with the menu in control and expire on dismissal.
+        if restart && !input_lent && fresh {
+            return None;
+        }
+        self.model.renderer_request = None;
+        let active = if restart {
+            !self.visible()
+        } else {
+            matches!(self.model.page(), Page::Performance | Page::Options)
+        };
+        (fresh
+            && active
+            && self.model.frame_recovery
+            && self.comparison.is_none()
+            && self.pending_search.is_none())
+        .then_some(action)
+    }
+
+    // Opening the overlay changes what we draw, not the video clock.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-display-clock")))]
+    pub(crate) fn align_video(&self, available: bool, drain: bool) -> bool {
+        available && self.live().display_clock == Some(true) && !drain
+    }
+
+    #[cfg(all(target_os = "horizon", feature = "switch-display-clock"))]
+    pub(crate) fn clock_sample(&mut self, available: bool, phase: Option<u64>) {
+        self.model.clock_available = available;
+        self.model.clock_phase_us = phase;
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn clock_status(&mut self, status: (bool, u64, u64, u64)) {
+        self.model.clock_status = status;
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_in_place(&mut self) {
+        self.model.in_place = Some(true);
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn in_place_writes(&mut self, writes: u64) {
+        self.model.in_place_writes = writes;
+    }
+
     pub fn visible(&self) -> bool {
         self.model.page() != Page::Closed
     }
@@ -323,9 +396,20 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         if self.visible() || self.outcome != Outcome::Continue {
             return;
         }
+        #[cfg(any(
+            test,
+            all(
+                target_os = "horizon",
+                feature = "switch-media",
+                feature = "switch-display-sweep"
+            )
+        ))]
+        self.cancel_extreme();
         if matches!(
             self.model.comparison_status,
             ComparisonStatus::StartsSaved { .. }
+                | ComparisonStatus::ExtremeSaved { .. }
+                | ComparisonStatus::ExtremeFailed { .. }
                 | ComparisonStatus::Reconnected
                 | ComparisonStatus::BothSaved { .. }
                 | ComparisonStatus::CheckFailed
@@ -374,8 +458,22 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             return false;
         }
         self.last_refresh = Some(now);
+        // Gameplay may lend out the input lane, so frame() alone is not enough.
+        self.advance_saves();
         self.runtime = runtime.clone();
         true
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn set_recovery(
+        &mut self,
+        status: Option<&'static str>,
+        omitted: Option<u64>,
+        cooldown: Option<u64>,
+    ) {
+        self.model.recovery_cooldown = cooldown;
+        self.model.recovery = status;
+        self.model.recovery_omitted = omitted;
     }
 
     /// The Switch dashboard already draws the device, stream and latency readings.
@@ -387,6 +485,8 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         snapshot: &StreamSnapshot,
         runtime: &RuntimeMetadata,
     ) {
+        #[cfg(any(test, feature = "switch-display-sweep"))]
+        self.advance_extreme(now, snapshot);
         if !self.observe_sample(now, snapshot, runtime) {
             return;
         }
@@ -465,8 +565,12 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             bench::Link::Wifi(_) => "Wi-Fi signal",
             _ => "Network",
         };
+        let signal = match (link, runtime.wifi.and_then(|w| w.rssi_dbm)) {
+            (bench::Link::Wifi(_), Some(dbm)) => format!("{dbm} dBm"),
+            _ => link.label(),
+        };
         self.model.platform = vec![
-            (connection.into(), link.label()),
+            (connection.into(), signal),
             ("Operation mode".into(), mode.into()),
             (
                 "CPU".into(),
@@ -607,6 +711,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             self.wait_neutral = false;
             self.view.reset_input();
         }
+        self.advance_saves();
         let effects = self.poll_worker();
         self.apply(effects, input, q, now);
         let was_visible = self.visible();
@@ -797,11 +902,15 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     ) {
         // Start/stop actions change the model even when no effects are emitted.
         self.sync_benchmark(now);
+        // A setting changed on an open page releases host input, but the menu keeps
+        // tracking its own buttons. Waiting for rest here would forget a held
+        // stick, and every frame would then count as a new push.
+        let stays = effects.iter().any(|e| matches!(e, Effect::Changed(_)));
         for effect in effects {
             match effect {
                 Effect::ReleaseInput => {
                     input.request_release();
-                    self.wait_neutral = true;
+                    self.wait_neutral |= !stays;
                 }
                 Effect::Dismiss => self.view = Default::default(),
                 Effect::Disconnect { quit } => self.outcome = Outcome::Disconnect { quit },
@@ -858,7 +967,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
                     self.edit(Some(request), q);
                 }
                 Effect::Clipboard { action, request } => self.clipboard(action, request),
-                Effect::SaveBenchmark => self.export(),
+                Effect::SaveBenchmark => self.save_benchmark(),
                 Effect::ComparePacing => self.toggle_comparison(false),
                 Effect::DrainTest
                 | Effect::RecoveryTest

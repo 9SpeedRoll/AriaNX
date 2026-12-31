@@ -36,6 +36,8 @@ pub struct Cancellation {
 /// A one-way record for the app thread. No request data or host text.
 #[derive(Default)]
 pub(crate) struct Progress {
+    // Only a new address or bounded slow operation extends the browser watchdog.
+    read_deadline: std::sync::Mutex<Option<std::time::Instant>>,
     pub(crate) retry_probe: OnceLock<()>,
     pub(crate) alternate: OnceLock<()>,
     pub(crate) acquiring: OnceLock<()>,
@@ -50,6 +52,18 @@ pub(crate) struct Progress {
 }
 
 impl Progress {
+    pub(crate) fn allow_read(&self, seconds: u64) {
+        *self.read_deadline.lock().unwrap() =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(seconds));
+    }
+
+    pub(crate) fn read_in_budget(&self, now: std::time::Instant) -> bool {
+        // A concurrent update is progress. Check again on the next UI tick.
+        self.read_deadline
+            .try_lock()
+            .map_or(true, |deadline| deadline.is_some_and(|end| now < end))
+    }
+
     pub(crate) fn host_stage(&self) -> &'static str {
         if self.alternate.get().is_some() {
             "pinned HTTPS by name"
@@ -94,6 +108,18 @@ impl Cancellation {
     /// Progress only. This is not proof of a successful pairing.
     pub(crate) fn verifying(&self) -> bool {
         self.progress.certificate.get().is_some()
+    }
+
+    // The UI may retire a read-only quit check only if it wins this race.
+    // Once committed, /cancel must finish and its result must be reconciled.
+    pub(crate) fn commit_quit(&self) -> Result<()> {
+        self.check()?;
+        self.outcome.set(false).map_err(|_| "Quit cancelled")?;
+        self.check()
+    }
+
+    pub(crate) fn committed(&self) -> bool {
+        self.outcome.get() == Some(&false)
     }
 
     pub fn cancel(&self) -> bool {

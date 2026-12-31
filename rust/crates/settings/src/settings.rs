@@ -61,6 +61,8 @@ pub struct Settings {
     /// Row-major 3x3 badge anchor. Older setups inherit the debug corner.
     pub fps_position: Option<u8>,
     pub show_fps: bool,
+    /// In-stream only. The plain summary is the default.
+    pub detailed_stats: bool,
     pub pointer: PointerSettings,
     /// Wire-format entries, for key symbol validation by the input module.
     pub shortcuts: Vec<Value>,
@@ -82,6 +84,7 @@ impl Default for Settings {
             display_rotation: 0,
             fps_position: None,
             show_fps: false,
+            detailed_stats: false,
             pointer: PointerSettings::default(),
             shortcuts: Vec::new(),
             unlock_all_frame_rates: false,
@@ -185,15 +188,16 @@ impl Settings {
     /// A profile inheriting the global keyboard is allowed to change only
     /// this field. Avoid rewriting any other preference or stream sidecar.
     pub fn save_inherited_keyboard(&mut self, dir: &Path, kind: i32) -> io::Result<()> {
-        let _guard = storage::transaction::begin(dir)?;
-        let path = dir.join("settings.json");
-        let mut root = storage::read(&path)?.ok_or(io::ErrorKind::NotFound)?;
-        let settings = root["settings"]
-            .as_object_mut()
-            .ok_or(io::ErrorKind::InvalidData)?;
-        settings.insert("keyboard_type".into(), json!(kind));
-        storage::write(&path, &root)?;
+        patch_global(dir, "keyboard_type", json!(kind))?;
         self.stream.keyboard_type = kind;
+        Ok(())
+    }
+
+    /// Save only this device-wide choice, so other edits made during a
+    /// profile's stream stay out of the global settings.
+    pub fn save_vsync_aligned_pacing(&mut self, dir: &Path, enabled: bool) -> io::Result<()> {
+        patch_global(dir, "rust_vsync_aligned_pacing", json!(enabled))?;
+        self.global.vsync_aligned_pacing = enabled;
         Ok(())
     }
 
@@ -285,4 +289,16 @@ impl Settings {
         }
         p
     }
+}
+
+/// Replace one value in settings.json and keep everything else as saved.
+fn patch_global(dir: &Path, key: &str, value: Value) -> io::Result<()> {
+    let _guard = storage::transaction::begin(dir)?;
+    let path = dir.join("settings.json");
+    let mut root = storage::read(&path)?.ok_or(io::ErrorKind::NotFound)?;
+    root["settings"]
+        .as_object_mut()
+        .ok_or(io::ErrorKind::InvalidData)?
+        .insert(key.into(), value);
+    storage::write(&path, &root)
 }

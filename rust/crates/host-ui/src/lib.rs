@@ -178,6 +178,7 @@ pub struct Subnet {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     Endpoint(usize, usize, EndpointAction),
+    Benchmarks,
     About,
     Exit,
     Settings,
@@ -210,6 +211,10 @@ pub enum Effect {
     CombinationTest(usize),
     ConnectionTest(usize),
     CheckHost(usize),
+    MoveHost {
+        from: usize,
+        to: usize,
+    },
     RenameHost(usize),
     DeleteHost(usize),
     Disconnect,
@@ -293,6 +298,8 @@ enum Row<'a> {
     Identities,
     Wake,
     WakeMac,
+    MoveHostUp(Option<usize>),
+    MoveHostDown(Option<usize>),
     Rename,
     Delete,
     Profile,
@@ -331,6 +338,7 @@ pub struct Browser {
     sidebar_focus: Option<usize>,
     sidebar_bottom: Option<usize>,
     main_tabs: Option<tabs::MainTabs>,
+    benchmarks: bool,
     switch_picker: bool,
     filter: String,
     limit: usize,
@@ -358,6 +366,7 @@ impl Default for Browser {
             sidebar_focus: None,
             sidebar_bottom: None,
             main_tabs: None,
+            benchmarks: false,
             switch_picker: false,
             filter: String::new(),
             limit: PAGE_SIZE,
@@ -623,6 +632,8 @@ impl Browser {
                 Row::Pair => "pair",
                 Row::ImportIdentity(_) | Row::Identities => "identity",
                 Row::Wake | Row::WakeMac => "wake",
+                Row::MoveHostUp(_) => "up",
+                Row::MoveHostDown(_) => "down",
                 Row::Rename => "rename",
                 Row::Delete => "delete",
                 Row::Profile => "profile",
@@ -697,9 +708,16 @@ impl Browser {
                     Row::Pair,
                     // The profile list ends with "Manage profiles".
                     Row::Profile,
-                    Row::Rename,
-                    Row::Delete,
                 ];
+                let count = model.hosts.list().len();
+                if self.main_tabs.is_some() && count > 1 {
+                    // Keep both targets stationary for repeated taps, including at an edge.
+                    rows.push(Row::MoveHostUp(self.host.checked_sub(1)));
+                    rows.push(Row::MoveHostDown(
+                        (self.host + 1 < count).then_some(self.host + 1),
+                    ));
+                }
+                rows.extend([Row::Rename, Row::Delete]);
                 if self.unpaired && !matches!(self.status, Some(HostStatus::Ready(_))) {
                     rows.retain(|row| !matches!(row, Row::Pair));
                 }
@@ -1399,6 +1417,10 @@ impl Browser {
             ),
             Row::Wake => self.wake(model),
             Row::WakeMac => Some(Effect::WakeMac(self.host)),
+            Row::MoveHostUp(to) | Row::MoveHostDown(to) => Some(Effect::MoveHost {
+                from: self.host,
+                to: to?,
+            }),
             Row::Rename => Some(Effect::RenameHost(self.host)),
             Row::Delete => self.prompt(
                 model,

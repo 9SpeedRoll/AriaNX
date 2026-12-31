@@ -29,9 +29,10 @@ pub enum Field {
     GradualRelease,
     PreallocateFrames,
     RubylightPhaseLock,
-    TripleBufferHelp,
-    DisableTripleBuffer,
+    TripleBuffering,
+    VsyncAlignedPacing,
     DisplayQueueRecoveryHelp,
+    EarlyImageAcquisition,
     AutoDisplayQueueRecovery,
     RubylightPhaseHelp,
     Dithering,
@@ -186,6 +187,10 @@ pub struct Row {
     pub title: Label,
     pub enabled: bool,
     pub control: Control,
+    /// A short explanation under the title, inside the same row.
+    pub help: Option<Label>,
+    /// Fills `{}` in the help with this default, shown as On or Off.
+    pub help_default: Option<bool>,
     detail_override: Option<Label>,
 }
 impl Row {
@@ -195,6 +200,8 @@ impl Row {
             title,
             enabled: !matches!(control, Control::ReadOnly(_)),
             control,
+            help: None,
+            help_default: None,
             detail_override: None,
         }
     }
@@ -226,6 +233,15 @@ impl Row {
     pub(crate) fn with_detail(mut self, detail: Option<Label>) -> Self {
         self.detail_override = detail;
         self
+    }
+    pub(crate) fn with_help(mut self, help: Label) -> Self {
+        self.help = Some(help);
+        self
+    }
+    #[cfg(feature = "switch-display-clock")]
+    pub(crate) fn with_default(mut self, on: bool, help: Label) -> Self {
+        self.help_default = Some(on);
+        self.with_help(help)
     }
     pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;

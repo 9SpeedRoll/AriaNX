@@ -5,6 +5,9 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[features]
+switch-renderer-restart = []
+
 [dependencies]
 ab_glyph = "0.2"
 artemis-locale = { path = "../locale" }

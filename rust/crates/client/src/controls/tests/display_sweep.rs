@@ -1,6 +1,186 @@
 use super::*;
 
 #[test]
+fn extreme_pair_records_for_four_minutes_per_stream_and_saves_while_hidden() {
+    use ComparisonStatus::*;
+    let size = Size::new(1280, 720);
+    let runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    let mut choice = sweep::Launch::ExtremeRecovery;
+    let mut arms = Vec::new();
+    for run in [1, 2] {
+        let dir =
+            std::env::temp_dir().join(format!("artemis-extreme-{}-{run}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut settings = Settings::default();
+        choice.apply(&mut settings.stream);
+        settings.show_fps = run == 2;
+        settings.global.show_performance_tab = false;
+        let mut r = Rig::new(settings);
+        let plan = choice.extreme_run().unwrap().unwrap();
+        assert_eq!(plan.number, run);
+        r.menu.arm_extreme(run, plan.control);
+        r.menu.configure("App", &dir, (1280, 720));
+        let mut snapshot = StreamSnapshot::default();
+        r.menu.observe_dashboard(0, &snapshot, &runtime);
+        r.menu.renderer_opened(true, false, size, size);
+        r.menu.observe_dashboard(3000, &snapshot, &runtime);
+        assert_eq!(r.menu.model.comparison_status, ExtremeWaiting { run });
+        assert!(!r.menu.model.benchmark.running());
+        snapshot.pipeline.first_present = Some(Duration::from_millis(3500));
+        snapshot.queue.pacing = Some(r.menu.effective_pacing());
+        let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
+        for tick in 0..960 {
+            let now = 3500 + tick * 250;
+            r.menu.observe_dashboard(now, &snapshot, &runtime);
+            assert_eq!(
+                r.menu.model.comparison_status,
+                ExtremeRunning {
+                    run,
+                    remaining: 240 - tick / 4
+                }
+            );
+            assert!(!r.menu.visible() && !r.menu.suppress_overlay());
+            assert!(r.menu.passive_recording() && !r.menu.drain_active());
+            assert_eq!(r.menu.trace_pump(), Some(tick == 0));
+            assert!(r.menu.extreme_trial().is_some());
+            r.menu.capture_route(Some("Wi-Fi at launch | 11000 kbps"));
+            r.menu.capture_delay_evidence(&delay);
+            for i in 0..15 {
+                let id = tick as i64 * 15 + i;
+                r.menu
+                    .extreme_trial()
+                    .unwrap()
+                    .after_present::<()>(true, || {
+                        assert!(!plan.control);
+                        Ok((id % 3) as u8)
+                    })
+                    .unwrap();
+                let us = 3_500_000 + id * 1_000_000 / 60;
+                r.menu.capture_present(
+                    [id, us, us + 1000, us + 2000, us + 3000, 100, 0, 100, 0],
+                    Some(false),
+                    true,
+                    None,
+                    None,
+                    &Default::default(),
+                );
+            }
+        }
+        r.menu.observe_dashboard(243_500, &snapshot, &runtime);
+        assert_eq!(r.menu.model.comparison_status, ExtremeSaving { run });
+        assert_eq!(plan.resume(r.menu.model.comparison_status), None);
+        assert_eq!(r.menu.trace_pump(), None);
+        assert_eq!(r.menu.model.benchmark.sample_count(), 960);
+        // No owner-side input samples while the gameplay lane has the pad.
+        for i in 1..=2500 {
+            r.menu
+                .observe_dashboard(243_500 + 250 * i, &snapshot, &runtime);
+            if r.menu.worker.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let status = r.menu.overlay().comparison_status;
+        assert_eq!(status, ExtremeSaved { run });
+        let path = dir.join("benchmarks");
+        let files: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 2);
+        let json = files
+            .iter()
+            .find(|p| p.extension().unwrap() == "json")
+            .unwrap();
+        assert!(json.with_extension("csv").metadata().unwrap().len() > 0);
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+        assert_eq!(data["extreme_run"], run);
+        assert_eq!(data["elapsed_ms"], 240_000);
+        assert_eq!(data["fresh"]["menu_frames"], 0);
+        assert_eq!(data["presented"].as_array().unwrap().len(), 14_400);
+        assert_eq!(data["presented_dropped_rows"], 0);
+        assert_eq!(data["route_sample"], "Wi-Fi at launch | 11000 kbps");
+        let trial = &data["gpu_recovery"]["renderer_history"]["reservation_trial"];
+        assert_eq!(trial["window_us"], 240_000_000);
+        assert_eq!(trial["status"], "recording");
+        assert_eq!(trial["continuous"]["eligible"], 14_400);
+        let n = if plan.control { 0 } else { 4800 };
+        assert_eq!(trial["continuous"]["reserved"], n * 3);
+        assert_eq!(trial["continuous"]["images"], serde_json::json!([n, n, n]));
+        arms.push(trial["mode"].as_str().unwrap().to_owned());
+        if run == 1 {
+            choice = plan.resume(status).unwrap();
+        } else {
+            assert_eq!(plan.resume(status), None);
+            r.open();
+            assert_eq!(r.menu.overlay().comparison_status, Idle);
+        }
+        for file in files {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+    arms.sort();
+    assert_eq!(arms, ["always_reserve", "normal_acquire"]);
+}
+
+#[test]
+fn extreme_menu_cancels_before_or_during_capture_and_failed_save_never_reconnects() {
+    use ComparisonStatus::*;
+    let size = Size::new(1280, 720);
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    let runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    for cancel_at in [Some(0), Some(1), None] {
+        let mut settings = Settings::default();
+        sweep::Launch::ExtremeRecovery.apply(&mut settings.stream);
+        let mut r = Rig::new(settings);
+        // A regular file cannot contain the benchmarks directory.
+        r.menu
+            .configure("App", &std::env::current_exe().unwrap(), (1280, 720));
+        r.menu.renderer_opened(true, false, size, size);
+        r.menu.arm_extreme(1, false);
+        if cancel_at != Some(0) {
+            r.menu.observe_dashboard(0, &snapshot, &runtime);
+            r.menu
+                .capture_present([0; 9], Some(false), true, None, None, &Default::default());
+            r.menu
+                .capture_delay_evidence(&crate::presentation_delay::PresentationDelay::new(
+                    60, 6000,
+                ));
+            r.menu.observe_dashboard(19_650, &snapshot, &runtime);
+            assert_eq!(
+                r.menu.overlay().comparison_status,
+                ExtremeRunning {
+                    run: 1,
+                    remaining: 221
+                }
+            );
+        }
+        if cancel_at.is_some() {
+            r.open();
+            r.press(B);
+            r.menu.observe_dashboard(241_000, &snapshot, &runtime);
+            assert_eq!(
+                r.menu.overlay().comparison_status,
+                ExtremeCancelled { run: 1 }
+            );
+            assert!(r.menu.worker.is_none());
+            assert!(!r.menu.model.benchmark.running());
+            assert!(r.menu.capture.active.is_none());
+        } else {
+            r.menu.observe_dashboard(240_000, &snapshot, &runtime);
+            assert_eq!(r.menu.overlay().comparison_status, ExtremeSaving { run: 1 });
+            r.wait_job();
+            assert_eq!(r.menu.overlay().comparison_status, ExtremeFailed { run: 1 });
+        }
+        assert!(r.menu.extreme_trial().is_none());
+    }
+}
+
+#[test]
 fn display_sweep_twenty_starts_measure_video_and_persist_before_reset() {
     use sweep::Launch::*;
     for (choice, expected) in [
@@ -541,4 +721,140 @@ fn display_sweep_serializes_adaptive_start_and_seventeen_resets() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn extreme_repeated_starts_require_twelve_confirmed_exports() {
+    use ComparisonStatus::*;
+    let mut launch = sweep::Launch::ExtremeStarts;
+    let mut controls = 0;
+    for number in 1..=12 {
+        let plan = launch.extreme_run().unwrap().unwrap();
+        assert_eq!((plan.number, plan.total, plan.seconds), (number, 12, 240));
+        controls += u8::from(plan.control);
+        assert_eq!(plan.resume(ExtremeFailed { run: number }), None);
+        assert_eq!(plan.resume(ExtremeCancelled { run: number }), None);
+        assert_eq!(plan.resume(ExtremeSaved { run: number + 1 }), None);
+        let next = plan.resume(ExtremeSaved { run: number });
+        if number == 12 {
+            assert_eq!(next, None);
+        } else {
+            launch = next.unwrap();
+            assert_ne!(launch.extreme_run().unwrap().unwrap().control, plan.control);
+            assert!(launch.countdown(Duration::ZERO).unwrap().rows[0]
+                .label
+                .contains(&format!("{}/12", number + 1)));
+        }
+    }
+    assert_eq!(controls, 6);
+}
+
+#[test]
+fn extreme_endurance_keeps_one_renderer_across_ten_confirmed_exports() {
+    check_endurance(sweep::Launch::ExtremeEndurance, 10, "extreme");
+}
+
+#[test]
+fn low_endurance_saves_four_segments_before_restarting_without_a_reservation_trial() {
+    let plan = sweep::ExtremeRun::low_endurance().unwrap();
+    check_endurance(sweep::Launch::ExtremeResume(plan), 4, "low");
+}
+
+fn check_endurance(launch: sweep::Launch, parts: u64, kind: &str) {
+    use ComparisonStatus::*;
+    let size = Size::new(1280, 720);
+    let mut snapshot = StreamSnapshot::default();
+    snapshot.pipeline.first_present = Some(Duration::ZERO);
+    let runtime = RuntimeMetadata::switch(bench::OperationMode::Handheld);
+    let plan = launch.extreme_run().unwrap().unwrap();
+    let mut settings = Settings::default();
+    launch.apply(&mut settings.stream);
+    let mut r = Rig::new(settings);
+    let dir = std::env::temp_dir().join(format!("artemis-endurance-{kind}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    r.menu.configure("App", &dir, (1280, 720));
+    r.menu.renderer_opened(true, false, size, size);
+    r.menu.arm_extreme_plan(plan);
+    r.menu.capture_queue(
+        3,
+        Default::default(),
+        true,
+        plan.startup_override().unwrap_or(false),
+    );
+    r.menu.observe_dashboard(0, &snapshot, &runtime);
+    let delay = crate::presentation_delay::PresentationDelay::new(60, 6000);
+    for part in 1..=parts {
+        let end = part * 180_000;
+        assert_eq!(r.menu.trace_pump(), Some(part == 1));
+        r.menu.capture_delay_evidence(&delay);
+        r.menu.capture_present(
+            [part as i64; 9],
+            Some(false),
+            true,
+            None,
+            None,
+            &Default::default(),
+        );
+        r.menu.observe_dashboard(end - 250, &snapshot, &runtime);
+        r.menu.observe_dashboard(end, &snapshot, &runtime);
+        for _ in 0..2500 {
+            r.menu.observe_dashboard(end, &snapshot, &runtime);
+            if r.menu.worker.is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(r.menu.worker.is_none());
+        if part < parts {
+            assert_eq!(
+                r.menu.model.comparison_status,
+                ExtremeRunning {
+                    run: 1,
+                    remaining: parts * 180 - end / 1000
+                }
+            );
+        } else {
+            assert_eq!(r.menu.model.comparison_status, ExtremeSaved { run: 1 });
+            let next = plan
+                .resume(r.menu.model.comparison_status)
+                .unwrap()
+                .extreme_run()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (next.number, next.seconds, next.control),
+                (2, parts * 180, !plan.control)
+            );
+        }
+        let path = dir.join("benchmarks");
+        let files: Vec<_> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 2);
+        let json = files
+            .iter()
+            .find(|p| p.extension().unwrap() == "json")
+            .unwrap();
+        let data: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+        assert_eq!(data[format!("{kind}_segment")], part);
+        assert_eq!(data["elapsed_ms"], 180_000);
+        assert_eq!(data[format!("{kind}_seconds")], parts * 180);
+        if kind == "low" {
+            assert_eq!(data["low_run"], 1);
+            assert_eq!(data["low_total"], 4);
+            assert_eq!(
+                data["queue_settings"]["early_image_acquisition"],
+                !plan.control
+            );
+            assert!(data["gpu_recovery"]["renderer_history"]["reservation_trial"].is_null());
+            assert!(data["extreme_run"].is_null());
+        }
+        for f in files {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+    std::fs::remove_dir(dir.join("benchmarks")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
 }

@@ -115,7 +115,7 @@ impl ArtWorker {
     }
 
     /// Use the saved Host::credential_id() and Browser::grid_apps from the same
-    /// model as the page. Clear before replacing a connection or refreshing.
+    /// model as the page. Pause or clear before replacing a connection.
     pub fn populate(
         &mut self,
         page: &mut Page,
@@ -315,6 +315,43 @@ impl ArtWorker {
         changed
     }
 
+    /// Keep only decoded covers already on screen. Invisible slots cannot
+    /// schedule work, even when poll drains a cancelled request.
+    pub fn pause(&mut self) {
+        // Favorites span multiple hosts and have no connected grid to restore.
+        if self.key.is_empty() {
+            self.clear();
+            return;
+        }
+        if let Some((_, _, cancel)) = &self.active {
+            cancel.cancel();
+        }
+        if self.fetch.take().is_none() {
+            return;
+        }
+        self.slots.retain(|s| s.visible && s.art.is_some());
+        for slot in &mut self.slots {
+            slot.visible = false;
+        }
+    }
+
+    pub fn show_cached(&self, page: &mut Page, key: &str, apps: Vec<Option<&App>>) {
+        if page.layout != Layout::Grid || page.rows.len() != apps.len() || self.key != key {
+            return;
+        }
+        for i in page.visible_rows() {
+            let row = &mut page.rows[i];
+            row.hide_star = apps[i].is_none();
+            row.art = apps[i].and_then(|app| {
+                self.slots
+                    .iter()
+                    .find(|s| s.key == key && same(&s.app, app))?
+                    .art
+                    .clone()
+            });
+        }
+    }
+
     /// Cancel without joining on the UI thread. Discard all previous page state.
     pub fn clear(&mut self) {
         if let Some((_, _, cancel)) = &self.active {
@@ -503,6 +540,8 @@ mod tests {
         assert!(page.rows[0].art.is_some());
         assert!(page.rows[1].art.is_none());
         assert!(worker.active.is_none());
+        worker.pause();
+        assert!(worker.slots.is_empty());
     }
 
     #[test]

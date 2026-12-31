@@ -12,7 +12,7 @@ pub(crate) use starts::{Bank, STARTS};
 mod launch;
 pub(crate) use history::History;
 #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
-pub(crate) use launch::Launch;
+pub(crate) use launch::{ExtremeRun, Launch};
 #[cfg(test)]
 mod tests;
 

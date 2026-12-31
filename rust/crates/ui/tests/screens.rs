@@ -23,6 +23,7 @@ fn verify_labels(screen: &Screen) {
         for row in &section.rows {
             assert!(ids.insert(row.field), "duplicate {:?}", row.field);
             check(&row.title);
+            row.help.iter().for_each(check);
             match &row.control {
                 Control::Choice { selected, options } => {
                     assert!(*selected < options.len());
@@ -151,6 +152,8 @@ fn global_tabs_match_switch_defaults() {
             ShowFps,
             ShowPerformance,
             LowLatency,
+            #[cfg(feature = "switch-display-clock")]
+            VsyncAlignedPacing,
             QueueSize,
             JitterBuffer,
             SpikeBuffer,
@@ -162,8 +165,8 @@ fn global_tabs_match_switch_defaults() {
             Encryption,
             RubylightPhaseHelp,
             RubylightPhaseLock,
-            TripleBufferHelp,
-            DisableTripleBuffer,
+            TripleBuffering,
+            EarlyImageAcquisition,
             DisplayQueueRecoveryHelp,
             AutoDisplayQueueRecovery
         ]
@@ -311,8 +314,10 @@ fn profile_dialog_order_and_only_profile_controls() {
         HostOs,
         Encryption,
         RubylightPhaseLock,
-        DisableTripleBuffer,
+        TripleBuffering,
+        EarlyImageAcquisition,
         AutoDisplayQueueRecovery,
+        VsyncAlignedPacing,
         JitterBuffer,
         SpikeBuffer,
         GradualRelease,
@@ -379,11 +384,18 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
         Control::Toggle(true)
     );
     assert!(!screen.row(DisplayQueueRecoveryHelp).unwrap().enabled);
+    assert_eq!(
+        screen.row(EarlyImageAcquisition).unwrap().control,
+        Control::Toggle(true)
+    );
+    page.apply(EarlyImageAcquisition, Edit::Toggle(false))
+        .unwrap();
+    assert!(page.settings().global.auto_display_queue_recovery);
     page.apply(AutoDisplayQueueRecovery, Edit::Toggle(false))
         .unwrap();
     assert!(!page.settings().global.disable_triple_buffer);
     assert!(!page.settings().global.rubylight_phase_lock);
-    page.apply(DisableTripleBuffer, Edit::Toggle(true)).unwrap();
+    page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
     page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
     page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
     assert_eq!(
@@ -399,6 +411,11 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
         },
     );
     assert!(desktop.screen().row(DisplayQueueRecoveryHelp).is_none());
+    assert!(!desktop.settings().global.early_image_acquisition);
+    assert_eq!(
+        desktop.apply(EarlyImageAcquisition, Edit::Toggle(true)),
+        Err(Error::Hidden)
+    );
     assert_eq!(
         desktop.apply(AutoDisplayQueueRecovery, Edit::Toggle(true)),
         Err(Error::Hidden)
@@ -417,10 +434,10 @@ fn phase_lock_is_a_switch_only_opt_in_independent_of_performance_profiles() {
     );
     assert!(!screen.row(RubylightPhaseHelp).unwrap().enabled);
     assert_eq!(
-        screen.row(DisableTripleBuffer).unwrap().control,
-        Control::Toggle(false)
+        screen.row(TripleBuffering).unwrap().control,
+        Control::Toggle(true)
     );
-    page.apply(DisableTripleBuffer, Edit::Toggle(true)).unwrap();
+    page.apply(TripleBuffering, Edit::Toggle(false)).unwrap();
     assert!(page.settings().global.disable_triple_buffer);
     page.apply(RubylightPhaseLock, Edit::Toggle(true)).unwrap();
     page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
@@ -705,4 +722,37 @@ fn recommended_bitrate_follows_the_draft_and_changes_it_only_when_accepted() {
     editor.apply(RecommendedBitrate, Edit::Activate).unwrap();
     assert_eq!(editor.draft().bitrate_kbps, 10000);
     assert_eq!(s.stream.bitrate_kbps, 31000);
+}
+
+#[test]
+fn vsync_aligned_pacing_needs_a_switch_build_that_includes_it() {
+    let mut settings = Settings::default();
+    let desktop = Capabilities {
+        desktop: true,
+        ..Default::default()
+    };
+    for caps in [Capabilities::default(), desktop] {
+        let shown = cfg!(feature = "switch-display-clock") && !caps.desktop;
+        let mut page = SettingsPage::new(&mut settings, Page::Performance, caps);
+        assert_eq!(page.screen().row(VsyncAlignedPacing).is_some(), shown);
+        if !shown {
+            assert_eq!(
+                page.apply(VsyncAlignedPacing, Edit::Toggle(false)),
+                Err(Error::Hidden)
+            );
+            assert!(page.settings().global.vsync_aligned_pacing);
+            continue;
+        }
+        for enabled in [false, true] {
+            page.apply(VsyncAlignedPacing, Edit::Toggle(enabled))
+                .unwrap();
+            // Choosing a performance profile leaves it alone.
+            page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
+            assert_eq!(page.settings().global.vsync_aligned_pacing, enabled);
+            assert_eq!(
+                page.screen().row(VsyncAlignedPacing).unwrap().control,
+                Control::Toggle(enabled)
+            );
+        }
+    }
 }

@@ -51,6 +51,7 @@ fn choose(ui: &Console, w: &mut Window, page: Page) -> Result<Pick> {
         if dirty && !w.show(&page) {
             return Err("Combination Test needs the graphical menu".into());
         }
+        w.limit(crate::nav_repeat::Room::enabled(&page));
         dirty = false;
         let keys = w.poll();
         if keys == u64::MAX {

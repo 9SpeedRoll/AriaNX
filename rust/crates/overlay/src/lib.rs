@@ -14,7 +14,7 @@ use artemis_input::{self as pad, Button, Shortcut};
 use artemis_settings::{HostDeviceOs, Profile, Settings, ZoomPan};
 use artemis_video::presentation::Rotation;
 pub use input::*;
-pub use rows::Row;
+pub use rows::{pan_step_labels, Row};
 
 /// Resolve the same saved or live profile on Switch and desktop.
 pub fn frame_pacing(profile: &Profile) -> artemis_video::pacing::Pacing {
@@ -35,7 +35,6 @@ pub fn pacing_mode(preset: artemis_settings::PacingPreset) -> artemis_video::pac
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Quick,
-    More,
     Shortcuts,
     Commands,
     Options,
@@ -47,11 +46,26 @@ pub enum Page {
     Diagnostics,
     Clipboard,
     Display,
+    ZoomOptions,
+    HorizontalPan,
+    VerticalPan,
     Performance,
+    Benchmark,
     ConfirmQuit,
     Mouse,
     Keyboard,
     Closed,
+}
+
+impl Page {
+    pub fn pan(self) -> bool {
+        matches!(self, Self::HorizontalPan | Self::VerticalPan)
+    }
+
+    /// Both pages keep the live readings and saved results beside the menu.
+    pub fn dashboard(self) -> bool {
+        matches!(self, Self::Performance | Self::Benchmark)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +79,6 @@ pub enum Action {
         index: u8,
         generation: u64,
     },
-    Touch,
     Volume,
     MouseSpeed,
     MouseWheelSpeed,
@@ -104,6 +117,13 @@ pub enum Action {
     Zoom,
     PanX,
     PanY,
+    /// A row of buttons that move one axis by hundredths.
+    PanSteps {
+        vertical: bool,
+    },
+    ResetPan {
+        vertical: bool,
+    },
     ResetZoom,
     Fetch,
     Edit,
@@ -127,6 +147,12 @@ pub enum Action {
     Logs,
     ShowFps,
     FpsPosition,
+    StatsDetail,
+    DisplayClock,
+    #[cfg(feature = "switch-renderer-restart")]
+    RestartRenderer,
+    SkipNextFrame,
+    InPlace,
     Debug,
     Confirm {
         quit: bool,
@@ -195,6 +221,10 @@ pub struct Live {
     pub logs: bool,
     pub fps_position: u8,
     pub show_fps: bool,
+    /// Every stage and percentile instead of the plain summary.
+    pub detailed_stats: bool,
+    /// VSync-aligned pacing. None if this stream cannot offer it.
+    pub display_clock: Option<bool>,
     pub debug: bool,
     pub hints: bool,
 }
@@ -203,7 +233,6 @@ pub struct Live {
 // cycling modes in this stream, including after an automatic decoder restart.
 #[derive(Clone, Copy, PartialEq)]
 struct PointerMemory {
-    last: artemis_settings::PointerMode,
     gaming: bool,
     swapped: bool,
 }
@@ -222,7 +251,6 @@ impl StreamPreferences {
         use artemis_settings::PointerMode::*;
         Self {
             pointer: PointerMemory {
-                last: NaturalTrackpad,
                 gaming: profile.pointer_mode == GamingTrackpad,
                 swapped: profile.pointer_mode == AbsoluteSwapped,
             },
@@ -278,6 +306,26 @@ pub enum ComparisonStatus {
         saved: u8,
         delayed: u8,
     },
+    // Only expose the run number. The randomized assignment stays in the trace.
+    ExtremeWaiting {
+        run: u8,
+    },
+    ExtremeRunning {
+        run: u8,
+        remaining: u64,
+    },
+    ExtremeSaving {
+        run: u8,
+    },
+    ExtremeSaved {
+        run: u8,
+    },
+    ExtremeFailed {
+        run: u8,
+    },
+    ExtremeCancelled {
+        run: u8,
+    },
     Failed,
     Cancelled,
     Busy,
@@ -291,6 +339,8 @@ impl ComparisonStatus {
                 | Self::DrainRunning { .. }
                 | Self::ProbeRunning { .. }
                 | Self::StartsRunning { .. }
+                | Self::ExtremeWaiting { .. }
+                | Self::ExtremeRunning { .. }
         )
     }
 
@@ -342,11 +392,46 @@ impl ComparisonStatus {
             Self::StartsSaved { saved, delayed } => {
                 return format!("{saved} saved, {delayed} delayed")
             }
+            Self::ExtremeWaiting { .. } => "Waiting for video",
+            Self::ExtremeRunning { remaining, .. } => {
+                return format!(
+                    "Recording  ·  {:02}:{:02} left",
+                    remaining / 60,
+                    remaining % 60
+                )
+            }
+            Self::ExtremeSaving { .. } => "Saving benchmark...",
+            Self::ExtremeSaved { run: 1 } => "Run 1 saved",
+            Self::ExtremeSaved { .. } => "Run saved  ·  Open menu",
+            Self::ExtremeFailed { run: 1 } => "Run 1 failed  ·  Test stopped",
+            Self::ExtremeFailed { .. } => "Run failed  ·  Test stopped",
+            Self::ExtremeCancelled { run: 1 } => "Run 1 cancelled",
+            Self::ExtremeCancelled { .. } => "Run cancelled",
             Self::Failed => "Save failed",
             Self::Cancelled => "Cancelled",
             Self::Busy => "Busy",
         }
         .into()
+    }
+}
+
+/// File state of the stopped benchmark. It outlives the page and menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveStatus {
+    #[default]
+    Idle,
+    Saving,
+    Saved,
+    Failed,
+}
+impl SaveStatus {
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Saving => "Saving...",
+            Self::Saved => "Saved",
+            Self::Failed => "Save failed",
+        }
     }
 }
 
@@ -358,8 +443,41 @@ pub enum ResultKind {
     Current,
 }
 
+/// Values the sheet draws beside the charts. None was never recorded.
+#[derive(Clone, Default)]
+pub struct ResultFacts {
+    /// The name given in the library.
+    pub name: Option<String>,
+    pub target_fps: f64,
+    /// Sampled received, decoded and shown pictures per second.
+    pub rates: [Option<f64>; 3],
+    /// Every received picture over the length of the run.
+    pub received_fps: Option<f64>,
+    /// The sampled average, for files without picture timing.
+    pub pipeline_ms: Option<f64>,
+    /// Averages measured before a picture is ready to decode.
+    pub host_ms: Option<f64>,
+    pub assembly_ms: Option<f64>,
+    pub route: Option<String>,
+    /// Every shown picture over the whole run, and its length in seconds.
+    pub shown_fps: Option<f64>,
+    pub elapsed: Option<f64>,
+    /// Frame interval smoothing. None if the file does not say.
+    pub spacing: Option<&'static str>,
+    /// Pictures shown after the frame recording was full.
+    pub uncharted: u64,
+    /// Pictures shown with the stream menu open.
+    pub menu_frames: u64,
+    /// Why the charts are absent, if there is a better reason than age.
+    pub missing: Option<&'static str>,
+}
+
 /// One results page, formatted on the file worker.
+#[derive(Clone)]
 pub struct ResultPage {
+    pub facts: ResultFacts,
+    /// None if the file has no usable picture timing.
+    pub analysis: Option<artemis_benchmark::Analysis>,
     pub details: Vec<std::sync::Arc<ResultPage>>,
     pub kind: ResultKind,
     pub stamp: u64,
@@ -370,8 +488,19 @@ pub struct ResultPage {
 }
 
 pub struct Overlay {
+    /// Only normal video sessions offer frame recovery.
+    pub frame_recovery: bool,
+    pub renderer_request: Option<(Action, std::time::Instant)>,
+    pub clock_available: bool,
+    pub clock_phase_us: Option<u64>,
+    pub clock_status: (bool, u64, u64, u64),
+    /// Experimental session toggle and cumulative GPU submissions on this renderer.
+    pub in_place: Option<bool>,
+    pub in_place_writes: u64,
     detail: Option<usize>,
     pub results: Option<std::sync::Arc<ResultPage>>,
+    /// Logical pixels above the visible part of the active result.
+    pub result_scroll: usize,
     live: Live,
     pointer: PointerMemory,
     os: pad::HostDeviceOs,
@@ -383,15 +512,25 @@ pub struct Overlay {
     pub caps: Capabilities,
     pub connected: i32,
     slot: usize,
+    /// The highlighted button in a row of pan steps.
+    pan_step: usize,
     pub diagnostics: Option<pad::Diagnostics>,
     /// Feed Benchmark::tick even while the menu is closed.
     pub comparison_status: ComparisonStatus,
+    pub extreme_total: u8,
     // Diagnostics share progress and save status. Label the selected one only.
     diagnostic: usize,
     pub benchmark: Benchmark,
+    pub benchmark_save: SaveStatus,
     pub metrics: Option<LiteStatus>,
     /// With a separate live dashboard, show only supplemental readings below the actions.
     pub dashboard_details: Option<Vec<(&'static str, String)>>,
+    /// What automatic delay recovery is doing now. None hides the row.
+    pub recovery: Option<&'static str>,
+    /// Pictures omitted by queue and GPU recovery this stream, never pacing skips.
+    /// None means automatic recovery is disabled.
+    pub recovery_cooldown: Option<u64>,
+    pub recovery_omitted: Option<u64>,
     pub video_codec: Option<&'static str>,
     /// Optional platform rows such as Wi-Fi, operation mode, clocks and battery.
     pub platform: Vec<(String, String)>,
@@ -435,6 +574,8 @@ impl Overlay {
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.show_developer_options && g.write_log,
                 show_fps: settings.show_fps,
+                detailed_stats: settings.detailed_stats,
+                display_clock: None,
                 fps_position: settings.resolved_fps_position(),
                 debug: false,
                 hints: true,
@@ -445,6 +586,13 @@ impl Overlay {
                 HostDeviceOs::Linux => pad::HostDeviceOs::Linux,
             },
             performance: g.show_performance_tab,
+            clock_available: false,
+            clock_phase_us: None,
+            clock_status: Default::default(),
+            in_place: None,
+            frame_recovery: false,
+            renderer_request: None,
+            in_place_writes: 0,
             developer: g.show_developer_options,
             overlay_system: g.overlay_system_button,
             host: host.clone(),
@@ -452,14 +600,21 @@ impl Overlay {
             caps,
             connected: 0,
             slot: 0,
+            pan_step: 2,
             diagnostics: None,
             comparison_status: ComparisonStatus::Idle,
+            extreme_total: 2,
             diagnostic: 0,
             detail: None,
             results: None,
+            result_scroll: 0,
             benchmark: Benchmark::default(),
+            benchmark_save: SaveStatus::Idle,
             metrics: None,
             dashboard_details: None,
+            recovery: None,
+            recovery_cooldown: None,
+            recovery_omitted: None,
             video_codec: None,
             platform: Vec::new(),
             page: Page::Quick,
@@ -483,6 +638,11 @@ impl Overlay {
 
     pub fn live(&self) -> &Live {
         &self.live
+    }
+    /// Show the VSync row with the saved choice, before the first frame.
+    pub fn offer_display_clock(&mut self, enabled: bool) {
+        self.live.display_clock = Some(enabled);
+        self.clock_available = true;
     }
     /// Import the current presentation without navigating or marking settings dirty.
     pub fn sync_view(&mut self, rotation: Rotation, zoom: ZoomPan) {
@@ -615,6 +775,7 @@ impl Overlay {
         {
             return vec![];
         }
+        self.renderer_request = None;
         self.page = if page == Page::Quick {
             self.resume_tab()
         } else {
@@ -765,6 +926,9 @@ impl Overlay {
         self.feedback = None;
         let effect = match a {
             Open(page) => return self.enter(page),
+            // Left, Right and the track adjust the slider without opening it.
+            PanX if self.page == Page::ZoomOptions => return self.enter(Page::HorizontalPan),
+            PanY if self.page == Page::ZoomOptions => return self.enter(Page::VerticalPan),
             Back => return self.back(),
             Confirm { quit } => return self.close(Effect::Disconnect { quit }),
             Shortcut(s) => {
@@ -809,6 +973,17 @@ impl Overlay {
             NewerRun => Effect::LoadResults(1),
             ComparePacing if self.comparison_status.running() => Effect::ComparePacing,
             ComparePacing => return self.close(Effect::ComparePacing),
+            #[cfg(feature = "switch-renderer-restart")]
+            RestartRenderer => {
+                self.renderer_request = Some((a, std::time::Instant::now()));
+                return self.close(Effect::Dismiss);
+            }
+            SkipNextFrame => {
+                // Never queue a backlog when video stalls.
+                self.renderer_request
+                    .get_or_insert_with(|| (a, std::time::Instant::now()));
+                return vec![];
+            }
             DrainTest | RecoveryTest | BacklogProbe | BacklogSearch => {
                 let (index, effect) = match a {
                     BacklogSearch => (3, Effect::BacklogSearch),

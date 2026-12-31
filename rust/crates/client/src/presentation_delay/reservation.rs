@@ -1,4 +1,4 @@
-//! Single early image request in the private 12.5 Mbps recovery sweep.
+//! One-shot recovery sweep and sustained Extreme acquisition comparison.
 //! A separate meter keeps sampling after the regular decision becomes terminal.
 //! It owns no decoder pictures, native objects or synchronization primitives.
 use super::PresentationDelay;
@@ -7,6 +7,18 @@ use super::PresentationDelay;
 pub(crate) struct ReserveReport {
     mode: &'static str,
     status: &'static str,
+    window_us: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continuous: Option<Continuous>,
+    invalid_frames: u32,
+    short_history: u32,
+    not_severe: u32,
+    low_age: u32,
+    input_blocked: u32,
+    overlay_blocked: u32,
+    not_prepared: u32,
+    queue_blocked: u32,
+    uncalibrated: u32,
     matching_gaps: u32,
     phase_excluded: u32,
     control_lead_us: Option<i64>,
@@ -15,6 +27,12 @@ pub(crate) struct ReserveReport {
     control: Option<(i32, u64, u64, u64)>,
     treatment: Option<(i32, u64, u64, u64)>,
     image: Option<u8>,
+}
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct Continuous {
+    eligible: u32,
+    reserved: u32,
+    images: [u32; 3],
 }
 pub(crate) struct ReserveTrial {
     meter: PresentationDelay,
@@ -51,6 +69,7 @@ impl ReserveTrial {
                     "phase_reserve"
                 },
                 status: "waiting_for_failed_verification",
+                window_us: 49_000_000,
                 ..Default::default()
             },
             generation: None,
@@ -64,10 +83,56 @@ impl ReserveTrial {
             write: 0,
         }
     }
+    pub(crate) fn continuous(control: bool, seconds: u64) -> Self {
+        let mut trial = Self::new(control);
+        trial.report.mode = if control {
+            "normal_acquire"
+        } else {
+            "always_reserve"
+        };
+        trial.report.status = "recording";
+        trial.report.window_us = seconds * 1_000_000;
+        trial.report.continuous = Some(Continuous::default());
+        trial
+    }
+
+    // Only called for committed fresh video. Acquire the image alone and
+    // leave release-fence handling and command retirement to the next draw.
+    pub(crate) fn after_present<E>(
+        &mut self,
+        valid: bool,
+        reserve: impl FnOnce() -> Result<u8, E>,
+    ) -> Result<(), E> {
+        if self.finished {
+            return Ok(());
+        }
+        let Some(counts) = self.report.continuous.as_mut() else {
+            return Ok(());
+        };
+        if !valid {
+            self.report.invalid_frames += 1;
+            return Ok(());
+        }
+        counts.eligible += 1;
+        if !self.control {
+            let image = reserve()?;
+            counts.reserved += 1;
+            counts.images[image as usize] += 1;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn manual(control: bool) -> Self {
+        let mut trial = Self::new(control);
+        trial.report.window_us = 165_000_000;
+        trial
+    }
+
     pub(crate) fn report(&self) -> ReserveReport {
         self.report
     }
-    fn stop(&mut self, why: &'static str) {
+    pub(crate) fn stop(&mut self, why: &'static str) {
         if !self.finished {
             self.report.status = why;
         }
@@ -137,6 +202,27 @@ impl ReserveTrial {
             .ok()?
             .checked_sub(ends[2].midpoint(ends[3]))
     }
+    // Count overlapping reasons on candidate gaps before the readiness probe.
+    pub(crate) fn blocked(
+        &mut self,
+        shown: u64,
+        input: bool,
+        overlay: bool,
+        preparation: bool,
+        queue: bool,
+    ) {
+        if !self.finished
+            && self
+                .last
+                .is_some_and(|(_, _, at)| (33_334..=50_000).contains(&shown.saturating_sub(at)))
+        {
+            self.report.input_blocked += u32::from(input);
+            self.report.overlay_blocked += u32::from(overlay);
+            self.report.not_prepared += u32::from(preparation);
+            self.report.queue_blocked += u32::from(queue);
+        }
+    }
+
     // The closure checks the older command once, with timeout 0, after B.
     // It does not consume a reference. true is one authorization to reserve C.
     pub(crate) fn fresh<E>(
@@ -150,7 +236,7 @@ impl ReserveTrial {
         if self.opening_us == 0 {
             self.opening_us = p.shown;
         }
-        if p.shown.saturating_sub(self.opening_us) > 49_000_000 {
+        if p.shown.saturating_sub(self.opening_us) > self.report.window_us {
             self.stop("window_closed");
             return Ok(false);
         }
@@ -170,6 +256,7 @@ impl ReserveTrial {
             || p.selected > p.shown
             || p.image > 2
         {
+            self.report.invalid_frames += u32::from(p.failed_verification);
             self.reset();
             return Ok(false);
         }
@@ -194,24 +281,28 @@ impl ReserveTrial {
             return Ok(false);
         };
         let gap = p.shown.saturating_sub(at);
-        if self.count < 60
-            || !p.clean
-            || id.checked_add(1) != Some(p.id)
-            || !(33_334..=50_000).contains(&gap)
-            || !self.meter.rotation.recent(60, p.shown)
-            || !self.meter.rotation.elevated(25_000)
-        {
+        if !p.clean || id.checked_add(1) != Some(p.id) || !(33_334..=50_000).contains(&gap) {
+            return Ok(false);
+        }
+        if self.count < 60 || !self.meter.rotation.recent(60, p.shown) {
+            self.report.short_history += 1;
+            return Ok(false);
+        }
+        if !self.meter.rotation.elevated(25_000) {
+            self.report.not_severe += 1;
             return Ok(false);
         }
         let age = self.meter.rotation.median_age();
         if age < 33_334 {
+            self.report.low_age += 1;
             return Ok(false);
         }
         self.report.matching_gaps += 1;
         let lead = self.lead(p.shown);
-        // During a short sweep permit the first half-cycle after A, with a
+        // Permit the first half-cycle after A, with a
         // margin for projection error. Retain the measured lead for analysis.
         if !lead.is_some_and(|v| (500..=8_333).contains(&v)) {
+            self.report.uncalibrated += u32::from(lead.is_none());
             self.report.phase_excluded += 1;
             return Ok(false);
         }
@@ -276,6 +367,49 @@ mod tests {
             failed_verification: true,
         };
         (t, p)
+    }
+
+    #[test]
+    fn report_multiple_blockers_without_polling_or_requesting_an_image() {
+        let (mut trial, mut point) = prepared(false, 5_000);
+        trial.blocked(point.shown - 10_000, true, true, true, true);
+        trial.blocked(point.shown, true, false, true, true);
+        point.clean = false;
+        assert!(!trial.fresh::<()>(point, || panic!()).unwrap());
+        let report = trial.report();
+        assert_eq!(
+            (
+                report.input_blocked,
+                report.overlay_blocked,
+                report.not_prepared,
+                report.queue_blocked
+            ),
+            (1, 0, 1, 1)
+        );
+        assert_eq!(report.matching_gaps, 0);
+    }
+
+    #[test]
+    fn manual_window_does_not_extend_the_reference_or_probe_after_cutoff() {
+        for control in [true, false] {
+            for manual in [true, false] {
+                let mut t = if manual {
+                    ReserveTrial::manual(control)
+                } else {
+                    ReserveTrial::new(control)
+                };
+                let limit = if manual { 165_000_000 } else { 49_000_000 };
+                t.opening_us = 1;
+                for offset in [0, 1] {
+                    let mut p = prepared(control, 1_000).1;
+                    p.shown = 1 + limit + offset;
+                    p.failed_verification = false;
+                    assert!(!t.fresh::<()>(p, || panic!()).unwrap());
+                    assert_eq!(t.finished, offset == 1);
+                }
+                assert_eq!(t.report().status, "window_closed");
+            }
+        }
     }
 
     #[test]

@@ -15,6 +15,24 @@ const SOURCES: [u32; 3] = [12, 16, 20];
 pub(crate) struct Room(u64);
 
 impl Room {
+    /// For menus that skip disabled rows, so a held direction cannot wrap past
+    /// trailing notes. `new` still scrolls through disabled text.
+    pub(crate) fn enabled(page: &Page) -> Self {
+        let mut room = Self::new(page);
+        let list = page.confirmation.is_none()
+            && page.pairing.is_none()
+            && (page.tab_focus.is_none() || page.tabs.is_empty());
+        if let Some(i) = page.selected().filter(|_| list) {
+            if page.rows[..i].iter().all(|r| r.disabled) {
+                room.0 &= !UP;
+            }
+            if page.rows[i + 1..].iter().all(|r| r.disabled) {
+                room.0 &= !DOWN;
+            }
+        }
+        room
+    }
+
     pub(crate) fn new(page: &Page) -> Self {
         if page.confirmation.is_some() || page.pairing.is_some() {
             return Self(0);
@@ -173,6 +191,41 @@ mod tests {
         let room = Room::new(&grid);
         assert_eq!(r.poll(STICK_LEFT, STICK_LEFT, room, 3000), STICK_LEFT);
         assert_eq!(r.poll(0, STICK_LEFT, room, 3400), STICK_LEFT);
+    }
+
+    #[test]
+    fn held_directions_stop_at_the_edges_of_the_app_grid() {
+        for source in [12, 16, 20] {
+            let mut page = list(0);
+            page.rows.truncate(5);
+            page.layout = Layout::Grid;
+            let mut r = Repeat::default();
+            let mut previous = 0;
+            let mut now = 0;
+            for (key, end) in [(RIGHT << source, 4), (LEFT << source, 0)] {
+                let mut last = page.selected;
+                for _ in 0..500 {
+                    let keys = r.poll(key & !previous, key, Room::new(&page), now);
+                    page.buttons(keys);
+                    assert!(page.selected.abs_diff(last) <= 1);
+                    (previous, last) = (key, page.selected);
+                    now += 8;
+                }
+                assert_eq!(page.selected, end);
+            }
+        }
+    }
+
+    #[test]
+    fn a_menu_that_skips_disabled_rows_ends_at_the_last_enabled_one() {
+        let mut page = list(37);
+        page.rows[0].disabled = true;
+        page.rows[38].disabled = true;
+        page.rows[39].disabled = true;
+        assert_eq!(Room::new(&page), Room(UP | DOWN));
+        assert_eq!(Room::enabled(&page), Room(UP));
+        page.selected = 1;
+        assert_eq!(Room::enabled(&page), Room(DOWN));
     }
 
     #[test]

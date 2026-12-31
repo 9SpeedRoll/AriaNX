@@ -49,9 +49,16 @@ pub struct GlobalSettings {
     /// It restores two images and interval 1.
     #[serde(rename = "rust_disable_triple_buffer")]
     pub disable_triple_buffer: bool,
+    /// Request swapchain images early during startup only. Applied on reconnect.
+    #[serde(rename = "rust_early_image_acquisition")]
+    pub early_image_acquisition: bool,
     /// Allow Switch to skip a decoded frame to catch up after sustained display backlog.
     #[serde(rename = "rust_auto_display_queue_recovery")]
     pub auto_display_queue_recovery: bool,
+    /// Align Switch pacing with the display's VSync. Device-wide, so stream
+    /// profiles cannot override it.
+    #[serde(rename = "rust_vsync_aligned_pacing")]
+    pub vsync_aligned_pacing: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -113,7 +120,9 @@ impl Default for GlobalSettings {
             preallocate_frames: false,
             rubylight_phase_lock: false,
             disable_triple_buffer: false,
+            early_image_acquisition: true,
             auto_display_queue_recovery: true,
+            vsync_aligned_pacing: Self::DEFAULT_VSYNC_ALIGNED_PACING,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,
@@ -132,7 +141,7 @@ impl Default for GlobalSettings {
             remote_access_prefer_lan: true,
             remote_access_auto_connect: false,
             show_host_web_config: false,
-            show_performance_tab: false,
+            show_performance_tab: true,
             show_developer_options: false,
             animate_stream_startup: true,
             pairing_name: String::new(),
@@ -158,6 +167,9 @@ impl Default for GlobalSettings {
 }
 
 impl GlobalSettings {
+    /// For new installs, files without the key and the default shown in menus.
+    pub const DEFAULT_VSYNC_ALIGNED_PACING: bool = true;
+
     pub fn normalize(&mut self) {
         self.pairing_name = self.pairing_name.trim().to_owned();
         if self.pairing_name.chars().count() > 32 || self.pairing_name.contains(char::is_control) {

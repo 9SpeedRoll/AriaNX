@@ -76,13 +76,36 @@ pub trait Transport {
 
 pub(crate) struct Interruptible<'a, T>(pub &'a T, pub &'a crate::pair::Cancellation);
 
+impl<T> Interruptible<'_, T> {
+    fn sending(&self, url: &str, request: &Request, ip: Option<std::net::IpAddr>) {
+        let _ = self.1.progress.sending.set(());
+        // Let a slow VPN request reach its transport timeout and advance
+        // to the next saved address before the UI abandons the worker.
+        // Endpoint always supplies scheme://host:port/path. A checked DNS
+        // result takes precedence over the URL, just as it does on Switch.
+        let host = url
+            .split('/')
+            .nth(2)
+            .and_then(|authority| authority.rsplit_once(':'))
+            .map_or("", |(host, _)| host.trim_matches(['[', ']']));
+        let path = request.path.split('?').next().unwrap_or_default();
+        let timeout_ms =
+            artemis_transport::switch_probe_timeout_ms(path, ip, host, request.timeout_ms);
+        if timeout_ms >= 20_000 {
+            self.1
+                .progress
+                .allow_read(u64::from(timeout_ms).div_ceil(1000) + 5);
+        }
+    }
+}
+
 impl<T: Transport> Transport for Interruptible<'_, T> {
     fn client_id(&self) -> Option<u64> {
         self.0.client_id()
     }
 
     fn send(&self, url: &str, request: &Request) -> Result<Vec<u8>> {
-        let _ = self.1.progress.sending.set(());
+        self.sending(url, request, None);
         self.0.send_cancellable(url, request, self.1)
     }
 
@@ -94,7 +117,7 @@ impl<T: Transport> Transport for Interruptible<'_, T> {
         _cancel: Option<&crate::pair::Cancellation>,
     ) -> Result<Vec<u8>> {
         self.1.check()?;
-        let _ = self.1.progress.sending.set(());
+        self.sending(url, request, Some(ip));
         self.0.send_resolved(url, request, ip, Some(self.1))
     }
 
