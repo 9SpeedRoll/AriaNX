@@ -76,13 +76,23 @@ fn wake_during_sign_in_neither_cancels_nor_grants_consent() {
     }
 }
 
+fn select_mesh(menu: &mut Preferences, lib: &Library) {
+    let tab = artemis_ui::Page::visible(
+        lib.mesh.capabilities(),
+        lib.settings.global.show_developer_options,
+    )
+    .position(|page| page == artemis_ui::Page::Mesh)
+    .expect("Tailscale supplies a Mesh tab");
+    menu.menu_mut().select_tab(tab);
+}
+
 #[test]
 fn settings_save_opens_local_choices_before_any_connection() {
     let mut t = Test::new("ts-connect-menu");
     t.lib.settings.global.theme = artemis_settings::Theme::BorealisGrey;
     t.lib.settings.global.remote_access_provider = 4;
     let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
-    menu.menu_mut().select_tab(2);
+    select_mesh(&mut menu, &t.lib);
     let connect = menu
         .display()
         .rows
@@ -289,11 +299,7 @@ fn new_challenge_discards_consent_from_previous_frame() {
 fn swapped_buttons_and_console_fallback_still_require_consent() {
     let mut t = Test::new("ts-swap");
     t.lib.settings.stream.swap_ui_ab = true;
-    let mut screen = Screen::new([
-        Action::Focus(1),
-        Action::Buttons(2),
-        Action::Buttons(1),
-    ]);
+    let mut screen = Screen::new([Action::Focus(1), Action::Buttons(2), Action::Buttons(1)]);
     screen.console = true;
     assert_eq!(
         approve(&t.lib, &mut screen, &Pending::default(), false),
@@ -307,7 +313,7 @@ fn swapped_buttons_and_console_fallback_still_require_consent() {
 fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
     let mut t = Test::new("ts-qr-setup");
     let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
-    menu.menu_mut().select_tab(2);
+    select_mesh(&mut menu, &t.lib);
     let setup = menu
         .display()
         .rows

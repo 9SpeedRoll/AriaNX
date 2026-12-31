@@ -178,6 +178,7 @@ class Client:
     def release(self, function: str, pointer: int) -> None:
         if pointer:
             if self.policy.display_only or self.run.case in (
+                "suspend, refresh host, manual resume",
                 "alpha.23 test 2, seven search sessions", "alpha.23 test 6, rotation",
                 "alpha.23 test 7, redraw pair",
                 "alpha.23 test 8, redraw first", "alpha.24, automatic redraws across resyncs",
