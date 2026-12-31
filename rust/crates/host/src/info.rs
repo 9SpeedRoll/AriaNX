@@ -73,6 +73,8 @@ pub struct ServerInfo {
     pub current_game: i32,
     pub current_game_uuid: String,
     pub codec_mask: u32,
+    /// Rubylight v1 loss reports and the matching launch parameter.
+    pub fec_control_v1: bool,
     /// Remote HTTPS port. Dial Route::https_port(https_port) through a relay.
     pub https_port: u16,
     pub virtual_display_capable: bool,
@@ -252,8 +254,16 @@ pub fn parse_server_info(xml: &str) -> Result<ServerInfo, Error> {
             && (name != "HttpsPort"
                 || (https_port.is_some() && port.trim().bytes().all(|b| b.is_ascii_digit())))
     });
+    let mut fec = root
+        .children()
+        .filter(|n| n.has_tag_name("FecControlVersion"));
+    let fec_control_v1 = fec
+        .next()
+        .is_some_and(|n| !n.children().any(|child| child.is_element()) && text(n).trim() == "1")
+        && fec.next().is_none();
     Ok(ServerInfo {
         kind,
+        fec_control_v1,
         pairing_fields_unambiguous,
         app_version,
         major_version,

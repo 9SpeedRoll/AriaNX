@@ -20,7 +20,14 @@
 +    phaseEnd();
      LC_ASSERT(stopping);
      PltDestroyCryptoContext(encryptionCtx);
-@@ -1424,3 +1430,4 @@
+@@ -1295,3 +1301,6 @@
++            if (ctlHdr->type == 0x5536 && packetLength >= (int)sizeof(*ctlHdr))
++                timingReceive((const uint8_t*)(ctlHdr + 1), packetLength - (int)sizeof(*ctlHdr));
++
+             // Process client callbacks in a separate thread
+             if (needsAsyncCallback(ctlHdr->type)) {
+                 queueAsyncCallback(ctlHdr, packetLength);
+@@ -1424,3 +1433,4 @@
 +            phaseFlush();
              // Send the message (and don't expect a response)
              //
@@ -33,3 +40,32 @@
 +
          // Look for the SDP attribute that indicates we're dealing with a server that supports RFI
          ReferenceFrameInvalidationSupported = strstr(response.payload, "x-nv-video[0].refPicInvalidation") != NULL;
+--- a/src/SdpGenerator.c
++++ b/src/SdpGenerator.c
+@@ -274,3 +274,6 @@
+         err |= addAttributeString(&optionHead, "x-ml-general.featureFlags", payloadStr);
++        extern bool ArtemisClientWireless(void);
++        if (ArtemisClientWireless())
++            err |= addAttributeString(&optionHead, "x-rl-video[0].clientWireless", "1");
+
+         // New-style control stream encryption is low overhead, so we enable it any time it is supported
+--- a/src/RtpVideoQueue.c
++++ b/src/RtpVideoQueue.c
+@@ -79,3 +79,9 @@
+ static void ariaBlock(PRTP_VIDEO_QUEUE q, bool complete) {
+     if (q->receivedDataPackets > q->bufferDataPackets) return;
++    extern void ArtemisFecBlock(uint32_t frame, unsigned block, unsigned last, unsigned data,
++                                unsigned parity, unsigned arrived, unsigned holes, bool complete);
++    ArtemisFecBlock(q->currentFrameNumber, q->multiFecCurrentBlockNumber, q->multiFecLastBlockNumber,
++                    q->bufferDataPackets, q->bufferParityPackets,
++                    q->receivedDataPackets + q->receivedParityPackets, q->missingPackets, complete);
++
+     uint64_t missing = q->bufferDataPackets - q->receivedDataPackets;
+@@ -741,3 +747,7 @@
+         if (fecCurrentBlockNumber != expectedFecBlockNumber) {
++            extern void ArtemisFecGap(uint32_t frame, unsigned expected, unsigned block,
++                                       unsigned last, uint32_t fecInfo);
++            ArtemisFecGap(nvPacket->frameIndex, expectedFecBlockNumber, fecCurrentBlockNumber,
++                          nvPacket->multiFecBlocks >> 6, nvPacket->fecInfo);
+             // Report the final status of the FEC queue before dropping this frame
+             reportFinalFrameFecStatus(queue);

@@ -18,7 +18,9 @@ AriaNX builds on those clients with a focus on **speed and responsiveness**. The
 
 **Rubylight phase lock** aims to reduce the time a decoded picture waits for the Switch display. In AriaNX, turn on **Settings → Performance → Host extensions → Rubylight phase lock**, save with **+** and reconnect. Use **Extreme** or **Low Latency** at **60 FPS**.
 
-[Rubylight enables Display phase lock by default](https://github.com/RamazanKara/Rubylight/blob/main/docs/picture-and-smoothness.md#smooth-motion). If you previously disabled it, check **Settings → Picture → Frame pacing → Display phase lock** on the PC and any overrides for the Switch or game. For the first test, try a game running at 144 FPS on a 144 Hz PC display.
+[Rubylight enables Display phase lock by default](https://github.com/RamazanKara/Rubylight/blob/main/docs/picture-and-smoothness.md#smooth-motion). If you previously disabled it, check **Settings → Picture → Frame pacing → Display phase lock** on the PC and any overrides for the Switch or game. For a 60 FPS stream, run the game above 60 FPS so Rubylight has room to adjust capture timing. If Rubylight’s frame limiter caps the game at 60 FPS, turn it off for this test.
+
+On the Switch, active **VSync-aligned pacing** pauses phase feedback. To test phase lock by itself, turn that setting off. If feedback still stays idle, try turning off **Settings → Performance → Display → Use triple buffering**. With three images available, the Switch may rarely wait long enough to trigger feedback.
 
 The Switch estimates refresh timing from display buffer availability. Feedback starts only if the host supports it and frames consistently wait at least 10 ms on average for about three seconds. The host decides whether to shift capture timing. Adjustments can cause a brief hitch. Other hosts, Balanced and Smooth keep their usual behavior.
 
@@ -123,7 +125,7 @@ The client stores benchmarks under `sdmc:/switch/AriaNX/benchmarks/`. Diagnostic
 
 ## How the Switch client works
 
-The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches. The renderer uses three display images by default, or two with **Disable triple buffer**. At 60 fps, automatic redraw can bring the third image back into rotation without skipping a picture.
+The custom Rust menus share controls between Settings and stream profiles. Built-in Tailscale can pass media and input through memory, skipping local UDP loopback. During packet bursts, it checks for outgoing input between receive batches. The renderer uses three display images by default, or two with **Use triple buffering** turned off. At 60 fps, automatic redraw can bring the third image back into rotation without skipping a picture.
 
 ## Build the Rust client
 

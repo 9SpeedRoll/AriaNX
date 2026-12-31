@@ -72,8 +72,9 @@ pub(crate) enum DashboardRefresh {
     AfterPresent,
 }
 
-// ENet's control-peer RTT covers the full transport path. Host processing is
-// a separate running average of nonzero frameHostProcessingLatency reports.
+// ENet's control-peer RTT covers the full transport path. Host processing
+// comes from nonzero frame headers or the current window of matched
+// Rubylight reports when the headers omit timing.
 // An RTT of 0 ms is valid, even when the host supplies no frame timing.
 fn transport_rtt(m: &Metrics) -> Option<u32> {
     m.network.and_then(|n| n.round_trip).map(|r| r.ms)
@@ -192,6 +193,22 @@ impl Hud {
             return;
         }
         let mut next = *metrics;
+        #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+        {
+            unsafe extern "C" {
+                fn ArtemisHostTimingEnabled() -> bool;
+                fn ArtemisHostPreSendUs(frame: u32) -> u32;
+            }
+            // SAFETY: both queries read atomic values, with no native handles.
+            if unsafe { ArtemisHostTimingEnabled() } {
+                if let Some(ms) = self
+                    .fresh
+                    .fill_host(|frame| unsafe { ArtemisHostPreSendUs(frame) })
+                {
+                    next.host_latency_ms = Some(ms);
+                }
+            }
+        }
         let elapsed = self
             .time
             .replace(now_ms)

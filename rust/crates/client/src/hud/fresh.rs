@@ -44,6 +44,9 @@ fn ceiling_ms(peak_us: u64) -> u64 {
 }
 
 struct Sample {
+    // Only missing Moonlight timings can be filled by a later control report.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    missing_host_frame: Option<u32>,
     pipeline: Option<u64>,
     estimate: Option<u64>,
     gap: Option<u64>,
@@ -167,15 +170,14 @@ impl Hud {
             present,
         ];
         if let Some(estimate) = estimate {
-            if h.estimates.len() == WINDOW {
-                h.estimates.pop_front();
-            }
-            h.estimates.push_back(estimate);
+            remember(&mut h.estimates, estimate);
         }
         if h.frames.len() == WINDOW {
             h.frames.pop_front();
         }
         h.frames.push_back(Sample {
+            #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+            missing_host_frame: unit.filter(|_| host.is_none()).map(|u| u.number as u32),
             pipeline,
             estimate,
             gap,
@@ -186,6 +188,13 @@ impl Hud {
             gpu_wait: None,
         });
     }
+}
+
+fn remember(estimates: &mut VecDeque<u64>, estimate: u64) {
+    if estimates.len() == WINDOW {
+        estimates.pop_front();
+    }
+    estimates.push_back(estimate);
 }
 
 fn us(d: Duration) -> u64 {
@@ -214,6 +223,38 @@ fn stats(values: &mut [u64]) -> String {
 }
 
 impl History {
+    // The control channel can lag video. Match at the normal HUD refresh,
+    // never wait for a report on the presentation or decode path.
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(super) fn fill_host(&mut self, lookup: impl Fn(u32) -> u32) -> Option<f64> {
+        let (mut sum, mut count) = (0u64, 0u32);
+        for sample in &mut self.frames {
+            let Some(frame) = sample.missing_host_frame else {
+                continue;
+            };
+            if sample.path[0] == MISSING {
+                let host = lookup(frame);
+                if host == 0 || host == MISSING {
+                    continue;
+                }
+                sample.path[0] = host;
+                let [_, network, receive, ..] = sample.path;
+                if let Some(pipeline) = sample
+                    .pipeline
+                    .filter(|_| network != MISSING && receive != MISSING)
+                {
+                    let estimate =
+                        pipeline + u64::from(host) + u64::from(network) + u64::from(receive);
+                    sample.estimate = Some(estimate);
+                    remember(&mut self.estimates, estimate);
+                }
+            }
+            sum += u64::from(sample.path[0]);
+            count += 1;
+        }
+        (count > 0).then(|| sum as f64 / f64::from(count) / 1000.)
+    }
+
     pub(super) fn gaps(&self) -> impl ExactSizeIterator<Item = Option<u64>> + Clone + '_ {
         self.frames.iter().map(|f| f.gap)
     }
@@ -404,6 +445,81 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_host_reports_fill_only_matching_missing_frames_once() {
+        let mut hud = Hud::default();
+        let t = Duration::from_micros;
+        for (number, host, rtt) in [
+            (-1, 0, Some(2)),
+            (0, 0, None),
+            (1, 32, Some(2)),
+            (2, 0, Some(2)),
+        ] {
+            let unit = Transport {
+                number,
+                submitted: t(10_000),
+                receive_us: 50_000,
+                enqueue_us: 51_100,
+                host_latency_tenths_ms: host,
+                ..Default::default()
+            };
+            hud.fresh(
+                t(18_400),
+                Some(unit),
+                rtt,
+                [7930, 0, 230],
+                [t(10_100), t(13_500), t(18_100)],
+            );
+        }
+        let h = &mut hud.fresh;
+        assert_eq!(h.fill_host(|_| 0), None);
+        let reports = |frame| match frame {
+            u32::MAX => 3500,
+            0 => 1500,
+            1 => 9999,
+            _ => 0,
+        };
+        for _ in 0..2 {
+            assert_eq!(h.fill_host(reports), Some(2.5));
+            assert_eq!(h.estimates.len(), 2);
+            assert_eq!(h.frames[0].estimate, Some(14_000));
+            assert_eq!(h.frames[1].estimate, None); // no RTT
+            assert_eq!(h.frames[1].path[0], 1500);
+            assert_eq!(h.frames[2].estimate, Some(13_700)); // Moonlight wins
+            assert_eq!(h.frames[3].path[0], MISSING);
+            assert_eq!(h.breakdown().0[0], Some(3.35));
+        }
+        hud.diagnostic_boundary();
+        assert_eq!(hud.fresh.fill_host(reports), None);
+        assert!(hud.fresh.estimates.is_empty());
+    }
+
+    #[test]
+    fn delayed_host_timing_preserves_the_full_frametime_window() {
+        let mut hud = Hud::default();
+        let mut at = Duration::ZERO;
+        for number in 0..=WINDOW {
+            at += Duration::from_micros(if number == 1 { 50_000 } else { 16_667 });
+            let unit = Transport {
+                number: number as i32,
+                submitted: at,
+                receive_us: 1000,
+                enqueue_us: 1500,
+                ..Default::default()
+            };
+            hud.fresh(at, Some(unit), Some(2), [0; 3], [at; 3]);
+        }
+        let h = &mut hud.fresh;
+        let before = h.gap_stats(60).unwrap();
+        assert_eq!(h.fill_host(|_| 3000), Some(3.0));
+        assert_eq!(h.estimates.len(), WINDOW);
+        assert!(h.breakdown().1);
+        let after = h.gap_stats(60).unwrap();
+        assert_eq!((after.count, after.max, after.hitches), (WINDOW, 50_000, 1));
+        assert_eq!(after.p99, before.p99);
+        assert_eq!(after.span, before.span);
+    }
+
     #[test]
     fn pipeline_graph_tracks_latency_independently_of_cadence() {
         let mut hud = Hud::default();

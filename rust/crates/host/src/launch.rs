@@ -16,6 +16,8 @@ pub struct LaunchOptions {
     pub local_audio: bool,
     pub surround: bool,
     pub gamepad_mask: u32,
+    /// The caller can send Rubylight's periodic FEC reports on this stream.
+    pub report_fec: bool,
     pub apollo: Option<ApolloOptions>,
 }
 
@@ -103,6 +105,9 @@ impl Request {
             write!(path, "&remoteControllersBitmap={mask}&gcmap={mask}").unwrap();
         }
         path.push_str(common_query);
+        if options.report_fec && server.fec_control_v1 {
+            path.push_str("&rlFecPercentage=auto");
+        }
         if let Some(apollo) = options.apollo.as_ref().filter(|_| server.extended_launch()) {
             apollo.append_query(path, server)?;
         }

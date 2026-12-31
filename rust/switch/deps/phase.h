@@ -9,10 +9,23 @@
 
 // DESCRIBE and initialization run in order on the connection thread.
 // Do not infer capabilities from the name, version, or other extensions.
-static bool phaseOffered;
+static bool videoRequested, wirelessRoute, autoFecRequested;
+static bool phaseOffered, fecOffered, timingOffered;
+
+void ArtemisRubylightSetup(bool video, bool wireless, bool autoFec) {
+    videoRequested = video;
+    wirelessRoute = video && wireless;
+    autoFecRequested = video && autoFec;
+}
+
+// Called from the Sunshine branch of ANNOUNCE, after DESCRIBE.
+bool ArtemisClientWireless(void) {
+    return wirelessRoute && (phaseOffered || fecOffered || timingOffered);
+}
+
 void ArtemisPhaseDescribe(const char* sdp, int length) {
     static const char key[] = "a=x-rl-control:";
-    phaseOffered = false;
+    phaseOffered = fecOffered = timingOffered = false;
     if (!sdp || length <= 0) return;
     const char* end = sdp + length;
     while (sdp < end) {
@@ -29,10 +42,15 @@ void ArtemisPhaseDescribe(const char* sdp, int length) {
             if (line < stop) line++;
             while (token < tail && (*token == ' ' || *token == '\t')) token++;
             while (tail > token && (tail[-1] == ' ' || tail[-1] == '\t')) tail--;
-            if ((tail - token == 6 && (!memcmp(token, "0x5530", 6) || !memcmp(token, "0X5530", 6))) ||
-                (tail - token == 5 && !memcmp(token, "21808", 5))) {
-                phaseOffered = true;
-                return;
+            if (tail - token == 6 && token[0] == '0' && (token[1] == 'x' || token[1] == 'X')
+                && !memcmp(token + 2, "553", 3)) {
+                phaseOffered |= token[5] == '0';
+                timingOffered |= token[5] == '6';
+                fecOffered |= token[5] == '9';
+            } else if (tail - token == 5) {
+                phaseOffered |= !memcmp(token, "21808", 5);
+                timingOffered |= !memcmp(token, "21814", 5);
+                fecOffered |= !memcmp(token, "21817", 5);
             }
         }
     }
@@ -51,23 +69,30 @@ enum { PHASE_PENDING = 4 };
 static _Atomic unsigned phaseMiddle = 1;
 static _Atomic uint32_t phaseSession;
 
+static void phasePut32(uint8_t* dest, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) dest[i] = (uint8_t)(value >> (8 * i));
+}
+
+#include "rubylight-fec.h"
+#include "rubylight-timing.h"
+
 static void phaseBegin(bool encryptedSunshine) {
     static uint32_t serial;
     if (++serial == 0) ++serial;
-    atomic_store(&phaseSession, phaseOffered && encryptedSunshine ? serial : 0);
-    phaseOffered = false;
+    bool enabled = videoRequested && encryptedSunshine;
+    atomic_store(&phaseSession, phaseOffered && enabled ? serial : 0);
+    fecBegin(enabled && autoFecRequested && fecOffered);
+    timingBegin(enabled && timingOffered);
+    phaseOffered = fecOffered = timingOffered = false;
 }
 
 static void phaseEnd(void) {
     atomic_store(&phaseSession, 0);
+    atomic_store(&timingEnabled, false);
 }
 
 bool ArtemisPhaseSupported(void) {
     return atomic_load(&phaseSession) != 0;
-}
-
-static void phasePut32(uint8_t* dest, uint32_t value) {
-    for (unsigned i = 0; i < 4; ++i) dest[i] = (uint8_t)(value >> (8 * i));
 }
 
 // Single producer. The zero tuple explicitly releases host pacing.
@@ -92,6 +117,8 @@ void ArtemisPhasePublish(uint16_t samples, uint32_t periodNs, int32_t leadNs, ui
 // Called only by the existing 100 ms ping loop. Batch with the ping so
 // even a reliable release cannot add a separate wait for a packet send.
 static void phaseFlush(void) {
+    timingFlush();
+    fecFlush();
     static unsigned reader = 2;
     if (!(atomic_load(&phaseMiddle) & PHASE_PENDING)) return;
     reader = atomic_exchange(&phaseMiddle, reader) & ~PHASE_PENDING;

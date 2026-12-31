@@ -33,7 +33,7 @@ cache_key=$({
     echo "$revision" "$ports" "$nx" "$arm" "$ports_id"
     "$arm-gcc" --version
     sha256sum deps/receive-buffer.h deps/native.sh deps/video_loss.h deps/video_timing.h deps/network_trace.h deps/peers.c deps/direct.c "$stage_script" ../crates/stream/native/ArtemisControlStream.c ../../app/src/switch/wrapper.c "${patches[@]}" \
-        deps/native-pipe.h "$native_patch" deps/phase.h "$phase_patch" "$ports/include/mbedtls/version.h" "$nx/include/switch.h"
+        deps/native-pipe.h "$native_patch" deps/phase.h deps/rubylight-{fec,timing}.h "$phase_patch" "$ports/include/mbedtls/version.h" "$nx/include/switch.h"
 } | sha256sum | cut -c1-20)
 staged="$deps/common-$cache_key"
 artemis_cflags=("-I$staged/src" "-I$vendor/include" "-I$ports/include")
@@ -71,7 +71,7 @@ if [[ ! -f "$staged/libmoonlight.a" ]]; then
     for patch in "${patches[@]}"; do
         sed 's/\r$//' "$patch" | git -C "$tmp" -c core.autocrlf=false apply --ignore-whitespace -
     done
-    cp deps/receive-buffer.h deps/video_loss.h deps/video_timing.h deps/network_trace.h deps/native-pipe.h deps/phase.h "$tmp/src/"
+    cp deps/receive-buffer.h deps/video_loss.h deps/video_timing.h deps/network_trace.h deps/native-pipe.h deps/phase.h deps/rubylight-{fec,timing}.h "$tmp/src/"
     native_patch_path="$PWD/$native_patch"
     phase_patch_path="$PWD/$phase_patch"
     cp deps/peers.c deps/direct.c ../../app/src/switch/wrapper.c "$tmp/"

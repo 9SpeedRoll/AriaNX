@@ -1683,11 +1683,10 @@ pub fn play(
         && !input_only
         && profile.fps == 60
         && (sweep || !library.settings.global.disable_triple_buffer);
-    let wifi_trial = trial
-        && !usb_route
-        && profile.dimensions(1280, 720) == (1280, 720)
-        // SAFETY: libnx services are active, no handles escape the call.
-        && unsafe { aria_wifi_at_launch() };
+    // SAFETY: libnx services are active, no handles escape the call.
+    let video_wifi = (!input_only).then(|| !usb_route && unsafe { aria_wifi_at_launch() });
+    let wifi_trial =
+        trial && video_wifi == Some(true) && profile.dimensions(1280, 720) == (1280, 720);
     if wifi_trial && !sweep {
         profile.bitrate_kbps = 12_500;
         preferences.profile.bitrate_kbps = profile.bitrate_kbps;
@@ -1777,6 +1776,7 @@ pub fn play(
         crate::controls::sweep::History::load(library.home(), key, seed)
     });
     let request = Request {
+        video_wifi,
         app: app.clone(),
         profile: profile.clone(),
         encrypted,
