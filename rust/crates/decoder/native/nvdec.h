@@ -67,7 +67,7 @@ int __wrap_av_nvtegra_dfs_update(AVHWDeviceContext *ctx, AVNVTegraChannel *chann
     NvdecProbe *p = nv_current;
     if (!p || p->channel != channel)
         return __real_av_nvtegra_dfs_update(ctx, channel, bytes, cycles);
-    // Explicit HEVC experiment only. Keep the existing request made by
+    // Explicit HEVC opt-in only. Keep the existing request made by
     // dfs_init, never issue a custom rate. If the initial readback was
     // unavailable, use normal scaling for the rest of this decoder's life.
     if (p->mode == NV_STARTUP && !channel->clock) p->mode = NV_FALLBACK;

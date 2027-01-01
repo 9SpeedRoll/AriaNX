@@ -309,6 +309,7 @@ pub fn play(
                     threads: profile.decoder_threads,
                     low_delay: true,
                     force_full: profile.force_full_range_video,
+                    full_clock: false,
                     device: window.d3d11(),
                 },
             )?,

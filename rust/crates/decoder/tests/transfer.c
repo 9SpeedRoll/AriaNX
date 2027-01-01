@@ -118,7 +118,7 @@ static void test_hevc(const char *path) {
     fclose(input);
     int slice = 0;
     const AVCodec *codec = art_codec(0x200, &slice);
-    const Options options = {64, 48, 60, 1, 0, 1, 0, 0};
+    const Options options = {64, 48, 60, 1, 0, 1, 0, 0, 0};
     Decoder *d = NULL;
     assert(codec && art_decoder_open(&d, codec, &options, NULL, NULL) == 0);
     AVFrame *held[2] = {0};

@@ -248,6 +248,18 @@ fn supplemental<'a>(code:&str,english:&'a str)->&'a str {
             "启动时提前获取图像",
             "啟動時提前取得影像",
         ],
+        "Faster HEVC decoding (uses more battery)" => [
+            "Décodage HEVC plus rapide (consomme plus de batterie)",
+            "Schnellere HEVC-Dekodierung (braucht mehr Akku)",
+            "Decodificación HEVC más rápida (gasta más batería)",
+            "Decodifica HEVC più veloce (consuma più batteria)",
+            "HEVCデコードを高速化（バッテリー消費増）",
+            "더 빠른 HEVC 디코딩 (배터리 소모 증가)",
+            "Decodificação HEVC mais rápida (gasta mais bateria)",
+            "Быстрое декодирование HEVC (больше расход батареи)",
+            "更快的 HEVC 解码（更耗电）",
+            "更快的 HEVC 解碼（更耗電）",
+        ],
         "Auto display queue recovery" => [
             "Rattrapage automatique de la file d’affichage",
             "Anzeigeverzögerung automatisch aufholen",

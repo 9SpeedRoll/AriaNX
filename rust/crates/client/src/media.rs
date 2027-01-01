@@ -1904,6 +1904,7 @@ pub fn play(
         threads: profile.decoder_threads,
         low_delay: true,
         force_full: profile.force_full_range_video,
+        full_clock: library.settings.global.full_decoder_clock,
         device: None,
     };
     #[cfg(feature = "switch-display-clock")]

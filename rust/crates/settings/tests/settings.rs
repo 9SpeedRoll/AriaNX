@@ -33,6 +33,25 @@ fn triple_buffer_defaults_on_for_older_installs_and_respects_explicit_opt_out() 
 }
 
 #[test]
+fn full_decoder_clock_defaults_off_and_is_saved_outside_profiles() {
+    const KEY: &str = "rust_full_decoder_clock";
+    let dir = std::env::temp_dir().join(format!("artemis-decoder-clock-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("settings.json");
+    fs::write(&path, json!({"settings": {}}).to_string()).unwrap();
+    let mut settings = Settings::load(&dir).unwrap();
+    assert!(!settings.global.full_decoder_clock);
+    settings.global.full_decoder_clock = true;
+    settings.save(&dir).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["settings"][KEY], true);
+    let settings = Settings::load(&dir).unwrap();
+    assert!(settings.global.full_decoder_clock);
+    assert!(settings.snapshot().to_json().get(KEY).is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn display_queue_recovery_defaults_on_and_retains_saved_choice_outside_profiles() {
     const KEY: &str = "rust_auto_display_queue_recovery";
     assert!(Settings::default().global.auto_display_queue_recovery);

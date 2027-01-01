@@ -103,6 +103,7 @@ struct Options {
     low_delay: c_int,
     skip_grain: c_int,
     extra_frames: c_int,
+    full_clock: c_int,
 }
 
 #[repr(C)]
@@ -239,6 +240,7 @@ impl Decoder {
                 } else {
                     0
                 },
+                full_clock: config.full_clock.into(),
             };
             let mut out = ptr::null_mut();
             // SAFETY: codec is non-null, device is null or a C literal, and
@@ -306,6 +308,7 @@ impl Decoder {
             // The surface pool is fixed. Leave room for a full presentation
             // queue, the worker's output and the picture on screen.
             extra_frames: i32::from(config.queue_depth.max(1)) + 12,
+            full_clock: 0,
         };
         let mut out = ptr::null_mut();
         // SAFETY: codec is non-null, the name is a C literal, and the caller of

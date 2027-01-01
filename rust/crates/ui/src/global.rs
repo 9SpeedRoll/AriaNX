@@ -277,6 +277,13 @@ impl<'a> SettingsPage<'a> {
             K("settings/quality")
         }));
         s.add(rows, &[DecoderThreads, Hardware, FullRange]);
+        if !self.caps.desktop {
+            rows.push(Row::new(
+                FullDecoderClock,
+                Frontend("Faster HEVC decoding (uses more battery)"),
+                Control::Toggle(g.full_decoder_clock),
+            ));
+        }
         let rows = screen.section(Some(K("artemis/settings/title")));
         s.add(rows, stream::CUSTOM);
         if self.settings.stream.custom_resolution_enabled {
@@ -579,6 +586,7 @@ impl<'a> SettingsPage<'a> {
             (TripleBuffering, Toggle(v)) => g.disable_triple_buffer = !v,
             (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
+            (FullDecoderClock, Toggle(v)) => g.full_decoder_clock = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
             (InputPolling, Select(i)) => g.input_poll_hz = settings::INPUT_RATES[i],
