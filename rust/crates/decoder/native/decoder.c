@@ -12,7 +12,6 @@
 #include <libavutil/mem.h>
 #include <libavutil/pixdesc.h>
 #if defined(ARTEMIS_NVTEGRA) && defined(__SWITCH__)
-#include <sys/stat.h>
 #include "nvdec.h"
 #define ARTEMIS_NVDEC_PROBE
 #endif
@@ -30,7 +29,7 @@ typedef struct {
 } Decoder;
 
 typedef struct {
-    int width, height, fps, threads, slice, low_delay, skip_grain, extra_frames;
+    int width, height, fps, threads, slice, low_delay, skip_grain, extra_frames, full_clock;
 } Options;
 
 typedef struct {
@@ -325,12 +324,7 @@ static int decoder_open(Decoder **out, const AVCodec *codec, const Options *o, c
 int art_decoder_open(Decoder **out, const AVCodec *codec, const Options *o, const char *device,
                      void *shared) {
 #ifdef ARTEMIS_NVDEC_PROBE
-    bool hold = false;
-#if ARTEMIS_PRIVATE_TESTS
-    struct stat marker;
-    hold = device && codec->id == AV_CODEC_ID_HEVC && o->low_delay &&
-        stat("sdmc:/switch/AriaNX/nvdec-startup-clock", &marker) == 0 && S_ISREG(marker.st_mode);
-#endif
+    bool hold = o->full_clock && device && codec->id == AV_CODEC_ID_HEVC && o->low_delay;
 #endif
     codec_lock();
     int ret = decoder_open(out, codec, o, device, shared);

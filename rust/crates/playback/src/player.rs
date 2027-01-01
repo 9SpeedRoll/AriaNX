@@ -14,6 +14,8 @@ pub struct Options {
     pub threads: i32,
     pub low_delay: bool,
     pub force_full: bool,
+    /// Keep the Switch HEVC decoder at its opening clock.
+    pub full_clock: bool,
     /// Direct3D 11 device that draws the video, when it can also decode it.
     pub device: Option<D3d11Device>,
 }
@@ -25,6 +27,7 @@ impl Default for Options {
             threads: 4,
             low_delay: true,
             force_full: false,
+            full_clock: false,
             device: None,
         }
     }
@@ -264,6 +267,7 @@ impl Player {
             open_config.hardware = hardware;
             open_config.threads = self.options.threads;
             open_config.low_delay = self.options.low_delay;
+            open_config.full_clock = self.options.full_clock;
             diag!(
                 "decoder open gen={} hw={} threads={} low_delay={}",
                 packet.generation,

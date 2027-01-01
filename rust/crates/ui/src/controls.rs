@@ -33,6 +33,7 @@ pub enum Field {
     DisplayQueueRecoveryHelp,
     EarlyImageAcquisition,
     AutoDisplayQueueRecovery,
+    FullDecoderClock,
     RubylightPhaseHelp,
     Dithering,
     DitheringStrength,

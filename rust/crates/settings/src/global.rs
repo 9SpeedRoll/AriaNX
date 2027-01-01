@@ -55,6 +55,10 @@ pub struct GlobalSettings {
     /// Allow Switch to skip a decoded frame to catch up after sustained display backlog.
     #[serde(rename = "rust_auto_display_queue_recovery")]
     pub auto_display_queue_recovery: bool,
+    /// Keep the Switch HEVC decoder at its opening clock. Saves about 1.5 ms
+    /// per picture and uses more battery. Applied on reconnect.
+    #[serde(rename = "rust_full_decoder_clock")]
+    pub full_decoder_clock: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -120,6 +124,7 @@ impl Default for GlobalSettings {
             disable_triple_buffer: false,
             early_image_acquisition: true,
             auto_display_queue_recovery: true,
+            full_decoder_clock: false,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,

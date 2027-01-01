@@ -176,6 +176,9 @@ pub struct Config {
     pub threads: i32,
     pub low_delay: bool,
     pub hardware: bool,
+    /// Switch HEVC only. Keep the clock FFmpeg requests when NVDEC opens
+    /// instead of scaling it to the load: faster pictures, more power.
+    pub full_clock: bool,
     pub queue_depth: u16,
 }
 
@@ -189,6 +192,7 @@ impl Config {
             threads: 4,
             low_delay: true,
             hardware: false,
+            full_clock: false,
             queue_depth: 1,
         }
     }

@@ -156,6 +156,7 @@ fn global_tabs_match_switch_defaults() {
             DecoderThreads,
             Hardware,
             FullRange,
+            FullDecoderClock,
             CustomResolution,
             QueueSize,
             JitterBuffer,
@@ -319,6 +320,7 @@ fn profile_dialog_order_and_only_profile_controls() {
         TripleBuffering,
         EarlyImageAcquisition,
         AutoDisplayQueueRecovery,
+        FullDecoderClock,
         JitterBuffer,
         SpikeBuffer,
         GradualRelease,
@@ -424,6 +426,31 @@ fn auto_display_queue_recovery_is_an_independent_switch_opt_out() {
         Err(Error::Hidden)
     );
     assert!(!desktop.settings().global.auto_display_queue_recovery);
+}
+
+#[test]
+fn full_decoder_clock_is_a_switch_opt_in() {
+    let mut settings = Settings::default();
+    let mut page = SettingsPage::new(&mut settings, Page::Performance, Capabilities::default());
+    assert_eq!(
+        page.screen().row(FullDecoderClock).unwrap().control,
+        Control::Toggle(false)
+    );
+    page.apply(FullDecoderClock, Edit::Toggle(true)).unwrap();
+    assert!(page.settings().global.full_decoder_clock);
+    let mut desktop = SettingsPage::new(
+        &mut settings,
+        Page::Performance,
+        Capabilities {
+            desktop: true,
+            ..Default::default()
+        },
+    );
+    assert!(desktop.screen().row(FullDecoderClock).is_none());
+    assert_eq!(
+        desktop.apply(FullDecoderClock, Edit::Toggle(false)),
+        Err(Error::Hidden)
+    );
 }
 
 #[test]
