@@ -70,7 +70,13 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
         }
     }
     page.footer = if let Some(message) = page.footer.strip_prefix("B  Back       ") {
-        format!("B  {}       {}", c.frontend("Back"), status(c, message))
+        let message = if message == "Another app is running. Press \u{e0f0} to quit it first." {
+            status(c, "Another app is running. Press - to quit it first.")
+                .replace(" - ", " \u{e0f0} ")
+        } else {
+            status(c, message)
+        };
+        format!("B  {}       {message}", c.frontend("Back"))
     } else if let Some(task) = page.footer.strip_prefix("B  Cancel       ") {
         format!("B  {}       {}", c.frontend("Cancel"), cancel_task(c, task))
     } else {
@@ -162,6 +168,9 @@ fn cancel_task(c: &Catalog, task: &str) -> String {
     }) {
         return format!("{} {progress}", c.frontend("Checking connection..."));
     }
+    if let Some(text) = task.strip_prefix("Y  Retry       ") {
+        return format!("Y  {}       {}", c.frontend("Retry"), c.frontend(text));
+    }
     if matches!(
         task,
         "Checking host..."
@@ -173,6 +182,10 @@ fn cancel_task(c: &Catalog, task: &str) -> String {
             | "Loading applications..."
             | "Testing address..."
             | "Waiting for remote access..."
+            | "Waiting for Wi-Fi..."
+            | "Waiting for VPN..."
+            | "Waiting for Aria Link..."
+            | "Host unavailable. Retrying..."
     ) {
         return c.frontend(task).to_owned();
     }

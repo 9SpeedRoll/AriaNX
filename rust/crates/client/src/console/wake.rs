@@ -105,12 +105,14 @@ impl Console {
             identity: None,
             address: "",
         });
-        let mut page = snapshot.browser.display(model, "");
+        let mut page = snapshot.browser.display(model, &self.message);
         page.theme = self.library.settings.global.theme;
         page.tab_focus = snapshot.browser.tab_focus();
         let profile = &self.library.settings.stream;
         page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
-        page.footer = self.message.clone();
+        if let Some(catalog) = self.catalog() {
+            crate::localized::host(&catalog, &snapshot.browser, model, &mut page);
+        }
         self.art
             .show_cached(&mut page, &wake.identity, snapshot.browser.grid_apps(model));
         Some(page)

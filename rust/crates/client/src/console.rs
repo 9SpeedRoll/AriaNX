@@ -4350,25 +4350,42 @@ mod tests {
         assert!(ui.pending.is_none());
         if let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") {
             use artemis_display::{Frame, Mode, Renderer};
-            for (mode, name) in [
-                (Mode::Handheld, "wake-720.png"),
-                (Mode::Docked, "wake-1080.png"),
+            let waiting = ui.message.clone();
+            for (mode, name, message) in [
+                (Mode::Handheld, "wake-720.png", waiting.as_str()),
+                (Mode::Docked, "wake-1080.png", waiting.as_str()),
+                (
+                    Mode::Handheld,
+                    "wake-failed-720.png",
+                    "Host unavailable.    Y  Retry    B  Cancel",
+                ),
+                (
+                    Mode::Handheld,
+                    "quit-first-720.png",
+                    "Another app is running. Press - to quit it first.",
+                ),
             ] {
+                ui.message = message.into();
                 let mut frame = Frame::new(mode);
                 Renderer::default().draw(&mut frame, &ui.graphical_page());
                 frame
                     .write_png(fs::File::create(Path::new(&dir).join(name)).unwrap())
                     .unwrap();
             }
+            ui.message = waiting;
         }
-        assert!(ui.page().footer.contains("Waiting for Wi-Fi"));
+        // Leading with the key is what draws it as a button glyph.
+        assert_eq!(ui.page().footer, "B  Cancel       Waiting for Wi-Fi...");
         assert!(ui.page().rows.iter().all(|row| !row.running));
         ui.input(A).unwrap();
         assert!(ui.take_action().is_none());
         assert!(!ui.poll());
         ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
         assert!(ui.poll());
-        assert!(ui.page().footer.contains("Connecting to"));
+        assert!(ui
+            .page()
+            .footer
+            .starts_with("B  Cancel       Connecting to "));
         wait(&mut ui);
         assert!(ui.wake_host.is_none() && ui.take_action().is_none());
         assert!(ui.render().contains("Resume"), "{}", ui.render());

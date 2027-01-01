@@ -166,9 +166,14 @@ impl Browser {
             },
             128,
         );
+        // The one status with a second action. Lead with both keys so each
+        // draws as a glyph, then the text.
+        let retry = status == "Host unavailable.    Y  Retry    B  Cancel";
         let footer = |default: &str| {
             if status.is_empty() {
                 default.to_owned()
+            } else if retry {
+                "B  Cancel       Y  Retry       Host unavailable.".into()
             } else if let Some(task) = status.strip_suffix("    B  Cancel").filter(|s| {
                 // Only fixed application prompts may supply a button hint.
                 // Keep server notices and error text opaque.
@@ -184,7 +189,12 @@ impl Browser {
                         | "Loading applications..."
                         | "Testing address..."
                         | "Waiting for remote access..."
-                ) || s
+                        | "Waiting for Wi-Fi..."
+                        | "Waiting for VPN..."
+                        | "Waiting for Aria Link..."
+                        | "Host unavailable. Retrying..."
+                ) || (s.starts_with("Connecting to ") && s.ends_with("..."))
+                    || s
                     .strip_prefix("Checking connection... ")
                     .is_some_and(|rest| {
                         rest.split_once(" / ").is_some_and(|(a, b)| {
@@ -200,6 +210,8 @@ impl Browser {
                 // Back cancels the active job. Put its logical key in the
                 // physical Back target for the swap-aware glyph renderer.
                 format!("B  Cancel       {task}")
+            } else if status == "Another app is running. Press - to quit it first." {
+                "B  Back       Another app is running. Press \u{e0f0} to quit it first.".into()
             } else {
                 format!("B  Back       {status}")
             }
@@ -479,7 +491,7 @@ impl Browser {
             Page::HostSettings if self.switch_picker => "B  Back     A  Select     L/R  Tabs",
             Page::HostSettings => "B  Back     A  Select     R  New profile     Y  Edit     L  Rename     X  Delete profile",
         };
-        screen.footer_status = !status.is_empty();
+        screen.footer_status = !status.is_empty() && !retry;
         screen.footer = footer(if self.sidebar_focus.is_some() {
             if self.main_tabs.is_some() {
                 "B  Exit       L/R Sections       A  Select"
