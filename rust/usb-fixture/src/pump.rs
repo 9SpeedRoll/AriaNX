@@ -97,12 +97,35 @@ pub fn run() -> Outcome<()> {
     let mut packet = [0; MAX];
     let mut started = false;
     let mut meter = Meter::new(Instant::now());
+    let mut last_drops = 0u32;
+    let mut last_drop_report: Option<Instant> = None;
+    enum Report {
+        Traffic(u64, u64, u64),
+        UdpDrops(aria_usb_link::UdpStats),
+    }
     // Never block a USB transaction on a slow or suspended GUI process.
-    let (report, samples) = mpsc::sync_channel(1);
+    let (report, samples) = mpsc::sync_channel::<Report>(4);
     thread::spawn(move || {
-        for (ms, tx, rx) in samples {
-            if writeln!(std::io::stdout(), "ARIA_LINK_TRAFFIC {ms} {tx} {rx}").is_err() {
-                break;
+        for item in samples {
+            match item {
+                Report::Traffic(ms, tx, rx) => {
+                    if writeln!(std::io::stdout(), "ARIA_LINK_TRAFFIC {ms} {tx} {rx}").is_err() {
+                        break;
+                    }
+                }
+                Report::UdpDrops(udp) => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "ARIA_LINK_UDP_DROPS sent={} would_block={} send_errors={} recv_errors={} oversized={} max_batch={} errno={}",
+                        udp.sent_datagrams,
+                        udp.send_would_block,
+                        udp.send_errors,
+                        udp.recv_errors,
+                        udp.dropped_oversized,
+                        udp.max_batch,
+                        udp.last_errno
+                    );
+                }
             }
         }
     });
@@ -126,8 +149,18 @@ pub fn run() -> Outcome<()> {
             std::io::stdout().flush()?;
             started = true;
         }
-        if let Some(sample) = meter.add(Instant::now(), video(&packet[..n]), n, rx.len()) {
-            let _ = report.try_send(sample);
+        let now = Instant::now();
+        if let Some((ms, tx_bps, rx_bps)) = meter.add(now, video(&packet[..n]), n, rx.len()) {
+            let _ = report.try_send(Report::Traffic(ms, tx_bps, rx_bps));
+        }
+        let udp = host.udp_stats();
+        let drops = udp.drop_total();
+        if drops != last_drops
+            && last_drop_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+            && report.try_send(Report::UdpDrops(udp)).is_ok()
+        {
+            last_drops = drops;
+            last_drop_report = Some(now);
         }
         // The Switch can send a new OPEN or input in every response.
         // While idle, use a timed wait rather than polling an entire core.

@@ -355,3 +355,176 @@ fn concurrent_tls_records_half_close_and_control_during_video_bursts() {
         assert_eq!(b, vec![i as u8 + 10; 24000]);
     }
 }
+
+#[test]
+fn keyframe_burst_packs_past_old_cap_and_loses_zero_datagrams() {
+    let mut pair = Pair::new();
+    let (video, encoder) = pair.udp(0);
+    let (control, pad) = pair.udp(1);
+    video.set_nonblocking(true).unwrap();
+    // 240 * 1064 B (~255 KiB, matching recovery keyframes from butterpollo.log).
+    // With 16352 B payload room and 1069 B per framed packet, 15 fit per
+    // transfer (old DATAGRAM + 5 headroom check stopped at 12, since
+    // 16352 - 11*1069 = 4593 >= 4101). Leave 317 B tail unpolled on lane 0
+    // so no wasted trailing recv_from()/memcpy occurs.
+    const COUNT: usize = 240;
+    const SIZE: usize = 1064;
+    for seq in 0..COUNT {
+        let mut pkt = [0u8; SIZE];
+        pkt[..4].copy_from_slice(&(seq as u32).to_le_bytes());
+        pkt[4] = (seq & 0xff) as u8;
+        assert_eq!(encoder.send(&pkt).unwrap(), SIZE);
+    }
+    let mut received = Vec::with_capacity(COUNT);
+    let mut buf = [0u8; 2048];
+    let mut exchanges = 0usize;
+    while received.len() < COUNT {
+        // Send a control packet mid-burst to verify priority over video.
+        if exchanges == 3 {
+            control.send(b"CTL!").unwrap();
+        }
+        pair.exchange();
+        if exchanges == 3 {
+            let mut cbuf = [0u8; 16];
+            assert_eq!(pad.recv(&mut cbuf).unwrap(), 4);
+            assert_eq!(&cbuf[..4], b"CTL!");
+        }
+        exchanges += 1;
+        loop {
+            match video.recv_from(&mut buf) {
+                Ok((n, _)) => {
+                    assert_eq!(n, SIZE);
+                    let seq = u32::from_le_bytes(buf[..4].try_into().unwrap()) as usize;
+                    assert_eq!(buf[4], (seq & 0xff) as u8);
+                    received.push(seq);
+                }
+                Err(e) if e.kind() == WouldBlock => break,
+                Err(e) => panic!("unexpected video recv error: {e}"),
+            }
+        }
+        assert!(exchanges < 32, "burst took too many exchanges: {exchanges}");
+    }
+    let expected: Vec<usize> = (0..COUNT).collect();
+    assert_eq!(received, expected);
+    let pc_udp = pair.pc.udp_stats();
+    let sw_udp = pair.sw.udp_stats();
+    assert_eq!(pc_udp.drop_total(), 0);
+    assert_eq!(sw_udp.drop_total(), 0);
+    assert_eq!(pc_udp.max_batch, 15);
+    assert_eq!(pc_udp.stashed_datagrams, 0);
+    assert_eq!(sw_udp.sent_datagrams as usize, COUNT);
+    assert!(
+        exchanges <= 18,
+        "expected <=18 exchanges with 15-pkt packing, got {exchanges}"
+    );
+}
+
+#[test]
+fn stashed_datagram_flushes_without_new_reads_and_clears_on_restart_and_expire() {
+    let mut pair = Pair::new();
+    let (video, encoder) = pair.udp(0);
+    // 1360 B packets: 11 * 1365 = 15015 B leaves 1337 B (>= 1029 min_room,
+    // < 1365 framed packet), exercising the lane.pending overflow stash.
+    const SIZE: usize = 1360;
+    for seq in 0..12u32 {
+        let mut pkt = [0u8; SIZE];
+        pkt[..4].copy_from_slice(&seq.to_le_bytes());
+        encoder.send(&pkt).unwrap();
+    }
+    pair.exchange();
+    assert_eq!(pair.pc.udp_stats().stashed_datagrams, 1);
+    assert_eq!(pair.pc.relay.lanes[0].as_ref().unwrap().pending.len(), SIZE);
+    let mut buf = [0u8; 2048];
+    for seq in 0..11u32 {
+        let (n, _) = video.recv_from(&mut buf).unwrap();
+        assert_eq!(n, SIZE);
+        assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()), seq);
+    }
+    // Second exchange flushes seq=11 with zero new UDP sends.
+    pair.exchange();
+    let (n, _) = video.recv_from(&mut buf).unwrap();
+    assert_eq!(n, SIZE);
+    assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()), 11);
+    assert!(pair.pc.relay.lanes[0].as_ref().unwrap().pending.is_empty());
+
+    // Stash again and verify restart() discards the pending datagram.
+    for seq in 0..12u32 {
+        let mut pkt = [0u8; SIZE];
+        pkt[..4].copy_from_slice(&(100 + seq).to_le_bytes());
+        encoder.send(&pkt).unwrap();
+    }
+    pair.exchange();
+    assert!(!pair.pc.relay.lanes[0].as_ref().unwrap().pending.is_empty());
+    pair.pc.relay.restart().unwrap();
+    assert!(pair.pc.relay.lanes[0].as_ref().unwrap().pending.is_empty());
+    assert_eq!(pair.pc.udp_stats().stashed_datagrams, 0);
+
+    // Stash on the device side and verify expire() clears pending.
+    let dev = &mut pair.sw.session.as_mut().unwrap().relay;
+    dev.lanes[0]
+        .as_mut()
+        .unwrap()
+        .pending
+        .extend_from_slice(b"stale");
+    dev.last_udp = Some(Instant::now());
+    dev.expire(Instant::now() + Duration::from_secs(5));
+    assert!(dev.lanes[0].as_ref().unwrap().pending.is_empty());
+}
+
+#[test]
+fn oversized_udp_datagram_is_counted_without_blocking_following_packet() {
+    let mut pair = Pair::new();
+    let (video, encoder) = pair.udp(0);
+    let oversized = [0xabu8; DATAGRAM + 1];
+    encoder.send(&oversized).unwrap();
+    encoder.send(b"ok").unwrap();
+    pair.exchange();
+    assert_eq!(pair.pc.udp_stats().dropped_oversized, 1);
+    let mut buf = [0u8; 64];
+    let (n, _) = video.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"ok");
+}
+
+#[test]
+fn tcp_makes_bounded_progress_during_saturated_video_burst() {
+    let mut pair = Pair::new();
+    let server = pair.server(0);
+    let mut client = pair.client(0);
+    let mut host = pair.until(|_| server.accept().ok().map(|v| v.0));
+    host.set_nonblocking(false).unwrap();
+    host.set_read_timeout(Some(TIMEOUT)).unwrap();
+    // Wait until the PC-side stream is ready before starting the burst.
+    pair.until(|p| {
+        let s = p.pc.relay.streams.first()?;
+        matches!(s.socket, Socket::Ready(_)).then_some(())
+    });
+    let (video, encoder) = pair.udp(0);
+    video.set_nonblocking(true).unwrap();
+    const PAYLOAD: usize = 24_000;
+    host.write_all(&[0x5au8; PAYLOAD]).unwrap();
+    host.shutdown(Shutdown::Write).unwrap();
+    let mut vbuf = [0u8; 2048];
+    let mut tcp_rx = Vec::with_capacity(PAYLOAD);
+    client.set_nonblocking(true).unwrap();
+    let mut tbuf = [0u8; 8192];
+    for cycle in 0..10 {
+        for _ in 0..20 {
+            encoder.send(&[cycle as u8; 1064]).unwrap();
+        }
+        pair.exchange();
+        while video.recv_from(&mut vbuf).is_ok() {}
+        while let Ok(n) = client.read(&mut tbuf) {
+            if n == 0 {
+                break;
+            }
+            tcp_rx.extend_from_slice(&tbuf[..n]);
+        }
+    }
+    assert_eq!(
+        tcp_rx.len(),
+        PAYLOAD,
+        "TCP starved during video burst: got {}/{PAYLOAD} bytes",
+        tcp_rx.len()
+    );
+    assert!(tcp_rx.iter().all(|&b| b == 0x5a));
+}

@@ -38,6 +38,97 @@ impl TcpStats {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UdpStats {
+    pub sent_datagrams: u32,
+    pub send_errors: u32,
+    pub send_would_block: u32,
+    pub recv_errors: u32,
+    pub dropped_oversized: u32,
+    pub packed_datagrams: u32,
+    pub stashed_datagrams: u32,
+    pub max_batch: u16,
+    pub last_errno: i32,
+}
+
+impl UdpStats {
+    fn record_send(&mut self, result: Result<usize>) {
+        match result {
+            Ok(_) => self.sent_datagrams = self.sent_datagrams.wrapping_add(1),
+            Err(e)
+                if e.kind() == WouldBlock
+                    || (cfg!(target_os = "horizon") && e.raw_os_error() == Some(11)) =>
+            {
+                self.send_would_block = self.send_would_block.wrapping_add(1);
+                self.last_errno = e.raw_os_error().unwrap_or(0);
+            }
+            Err(e) => {
+                self.send_errors = self.send_errors.wrapping_add(1);
+                self.last_errno = e.raw_os_error().unwrap_or(0);
+            }
+        }
+    }
+    pub fn drop_total(self) -> u32 {
+        self.send_errors
+            .wrapping_add(self.send_would_block)
+            .wrapping_add(self.recv_errors)
+            .wrapping_add(self.dropped_oversized)
+    }
+}
+
+#[cfg(windows)]
+fn set_sock_buf(socket: &UdpSocket, optname: i32, bytes: i32) -> bool {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            s: std::os::windows::io::RawSocket,
+            level: i32,
+            optname: i32,
+            optval: *const i8,
+            optlen: i32,
+        ) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    unsafe {
+        setsockopt(
+            socket.as_raw_socket(),
+            SOL_SOCKET,
+            optname,
+            (&bytes as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        ) == 0
+    }
+}
+
+// Best-effort socket buffer sizing. Never fail relay setup if an OS clamps
+// or rejects a larger reservation. On Horizon/Switch, leave the fixed BSD
+// pool (`sb_efficiency = 8`) to Moonlight's VideoRecv SO_RCVBUF instead of
+// reserving a 256 KiB SO_SNDBUF on the sender side.
+fn tune_udp_socket(socket: &UdpSocket, is_video: bool, device: bool) {
+    #[cfg(windows)]
+    {
+        const SO_SNDBUF: i32 = 0x1001;
+        const SO_RCVBUF: i32 = 0x1002;
+        let (rcv, snd) = match (device, is_video) {
+            (false, true) => (2 * 1024 * 1024, 256 * 1024),
+            (false, false) => (256 * 1024, 256 * 1024),
+            (true, true) => (256 * 1024, 2 * 1024 * 1024),
+            (true, false) => (256 * 1024, 256 * 1024),
+        };
+        if !set_sock_buf(socket, SO_RCVBUF, rcv) && rcv > 512 * 1024 {
+            let _ = set_sock_buf(socket, SO_RCVBUF, 512 * 1024);
+        }
+        if !set_sock_buf(socket, SO_SNDBUF, snd) && snd > 512 * 1024 {
+            let _ = set_sock_buf(socket, SO_SNDBUF, 512 * 1024);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (socket, is_video, device);
+    }
+}
+
 fn transient(error: &io::Error) -> bool {
     // libnx uses newlib sys/errno.h (EINTR=4, EAGAIN=EWOULDBLOCK=11).
     matches!(error.kind(), WouldBlock | io::ErrorKind::Interrupted)
@@ -455,6 +546,7 @@ impl Stream {
 struct Lane {
     socket: UdpSocket,
     peer: Option<SocketAddr>,
+    pending: Vec<u8>,
 }
 struct Relay {
     connector: Option<mpsc::SyncSender<Connect>>,
@@ -469,6 +561,7 @@ struct Relay {
     last_udp: Option<Instant>,
     activity: Instant,
     stats: TcpStats,
+    udp_stats: UdpStats,
 }
 impl Relay {
     fn new(base: u16, device: bool) -> Result<Self> {
@@ -492,6 +585,7 @@ impl Relay {
             last_udp: None,
             activity: Instant::now(),
             stats: TcpStats::default(),
+            udp_stats: UdpStats::default(),
         };
         if device {
             for port in r.tcp_ports {
@@ -500,11 +594,16 @@ impl Relay {
                 r.listeners.push(l);
             }
         }
-        for port in r.udp_ports {
+        for (i, port) in r.udp_ports.into_iter().enumerate() {
             r.lanes.push(if device {
                 let socket = UdpSocket::bind((LOCAL, port))?;
                 socket.set_nonblocking(true)?;
-                Some(Lane { socket, peer: None })
+                tune_udp_socket(&socket, i == 0, true);
+                Some(Lane {
+                    socket,
+                    peer: None,
+                    pending: Vec::new(),
+                })
             } else {
                 None
             });
@@ -517,6 +616,7 @@ impl Relay {
         self.streams.clear();
         self.resets.clear();
         self.stats = TcpStats::default();
+        self.udp_stats = UdpStats::default();
         for listener in &self.listeners {
             let mut drained = 0;
             while Readiness::pending(listener)? {
@@ -531,6 +631,7 @@ impl Relay {
         self.last_udp = None;
         for lane in self.lanes.iter_mut().flatten() {
             lane.peer = None;
+            lane.pending.clear();
             // Keep ownership throughout restart, including during ephemeral
             // port allocation by another socket. Discard queued traffic.
             let mut drained = 0;
@@ -557,6 +658,7 @@ impl Relay {
                     *slot = None;
                 } else if let Some(lane) = slot {
                     lane.peer = None;
+                    lane.pending.clear();
                 }
             }
             self.last_udp = None;
@@ -569,13 +671,18 @@ impl Relay {
             let socket = UdpSocket::bind((LOCAL, 0))?;
             socket.connect((LOCAL, self.udp_ports[i]))?;
             socket.set_nonblocking(true)?;
-            self.lanes[i] = Some(Lane { socket, peer: None });
+            tune_udp_socket(&socket, i == 0, false);
+            self.lanes[i] = Some(Lane {
+                socket,
+                peer: None,
+                pending: Vec::new(),
+            });
         }
         let lane = self.lanes[i].as_ref().unwrap();
         if self.listeners.is_empty() {
-            let _ = lane.socket.send(bytes);
+            self.udp_stats.record_send(lane.socket.send(bytes));
         } else if let Some(addr) = lane.peer {
-            let _ = lane.socket.send_to(bytes, addr);
+            self.udp_stats.record_send(lane.socket.send_to(bytes, addr));
         }
         Ok(())
     }
@@ -676,23 +783,77 @@ impl Relay {
             }
         }
         // Service control and audio ahead of bulk video. Never fragment a datagram.
+        // Pack right up to MAX using a 1-datagram-per-lane overflow stash so
+        // 1024-byte video bursts fill up to 15 packets (old check packed 12).
+        // When a TCP stream is readable, reserve headroom so video bursts
+        // cannot starve TLS/HTTPS/RTSP down to a 317-byte tail.
+        let tcp_readable = self
+            .streams
+            .iter()
+            .enumerate()
+            .any(|(idx, s)| !s.eof && ready.stream(idx).unwrap_or(false));
+        let video_reserve = if tcp_readable { 4096 } else { 0 };
+        let mut batch: u16 = 0;
         for i in [1, 2, 3, 4, 5, 0] {
             let Some(lane) = &mut self.lanes[i] else {
                 continue;
             };
-            let mut readable = ready.lane(i)?;
-            while w.room() >= DATAGRAM + 5 && readable {
-                let Ok((n, addr)) = lane.socket.recv_from(&mut self.scratch) else {
-                    break;
+            let reserve = if i == 0 { video_reserve } else { 0 };
+            if !lane.pending.is_empty() {
+                if w.room() < reserve + 5 + lane.pending.len()
+                    || !w.put(UDP, i as u16, &lane.pending)
+                {
+                    continue;
+                }
+                lane.pending.clear();
+                batch = batch.saturating_add(1);
+                self.udp_stats.packed_datagrams = self.udp_stats.packed_datagrams.wrapping_add(1);
+                self.last_udp = Some(now);
+            }
+            // Avoid a wasted trailing poll()/recv_from()/copy on saturated video
+            // batches (15 * 1069 B leaves 317 B, too small for a video packet).
+            let min_room = reserve + if i == 0 { 1024 + 5 } else { 6 };
+            let mut oversized_seen = 0u8;
+            let mut readable = w.room() >= min_room && ready.lane(i)?;
+            while w.room() >= min_room && readable {
+                let (n, addr) = match lane.socket.recv_from(&mut self.scratch) {
+                    Ok(pair) => pair,
+                    Err(e) if transient(&e) => break,
+                    Err(e) => {
+                        self.udp_stats.recv_errors = self.udp_stats.recv_errors.wrapping_add(1);
+                        self.udp_stats.last_errno = e.raw_os_error().unwrap_or(0);
+                        break;
+                    }
                 };
-                if n == 0 || n > DATAGRAM || !addr.ip().is_loopback() {
+                if n == 0 || !addr.ip().is_loopback() {
                     break;
                 }
+                if n > DATAGRAM {
+                    self.udp_stats.dropped_oversized =
+                        self.udp_stats.dropped_oversized.wrapping_add(1);
+                    oversized_seen += 1;
+                    if oversized_seen >= 16 {
+                        break;
+                    }
+                    readable = w.room() >= min_room && Readiness::more(&lane.socket)?;
+                    continue;
+                }
                 lane.peer = Some(addr);
-                w.put(UDP, i as u16, &self.scratch[..n]);
+                if w.room() < reserve + 5 + n || !w.put(UDP, i as u16, &self.scratch[..n]) {
+                    lane.pending.clear();
+                    lane.pending.extend_from_slice(&self.scratch[..n]);
+                    self.udp_stats.stashed_datagrams =
+                        self.udp_stats.stashed_datagrams.wrapping_add(1);
+                    break;
+                }
+                batch = batch.saturating_add(1);
+                self.udp_stats.packed_datagrams = self.udp_stats.packed_datagrams.wrapping_add(1);
                 self.last_udp = Some(now);
-                readable = w.room() >= DATAGRAM + 5 && Readiness::more(&lane.socket)?;
+                readable = w.room() >= min_room && Readiness::more(&lane.socket)?;
             }
+        }
+        if batch > self.udp_stats.max_batch {
+            self.udp_stats.max_batch = batch;
         }
         let mut index = 0;
         self.streams.retain_mut(|s| {
@@ -752,6 +913,9 @@ impl Host {
         (self.relay.streams.is_empty() || self.relay.activity.elapsed() >= QUIET)
             && !self.streaming()
     }
+    pub fn udp_stats(&self) -> UdpStats {
+        self.relay.udp_stats
+    }
 }
 
 #[derive(Default)]
@@ -763,6 +927,12 @@ impl Device {
         self.session
             .as_ref()
             .map(|h| h.relay.stats)
+            .unwrap_or_default()
+    }
+    pub fn udp_stats(&self) -> UdpStats {
+        self.session
+            .as_ref()
+            .map(|h| h.relay.udp_stats)
             .unwrap_or_default()
     }
     pub fn reset(&mut self) {
