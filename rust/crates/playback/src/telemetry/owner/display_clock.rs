@@ -105,7 +105,13 @@ impl DisplayClock {
         })
     }
 
-    pub(super) fn take(&mut self, now: Duration, period: Duration, queued: bool) -> bool {
+    pub(super) fn take(
+        &mut self,
+        now: Duration,
+        period: Duration,
+        queued: bool,
+        ready_at: Option<Duration>,
+    ) -> bool {
         let Some(due) = self.due else { return false };
         if now < due {
             return false;
@@ -116,7 +122,13 @@ impl DisplayClock {
         }
         let delay = now - due;
         let late = delay > Self::GUARD;
-        self.misses = if late && !self.vacant {
+        // On Switch, wait_on_platform sleeps on decoder output when the queue
+        // is empty rather than waking at `due`, so `self.vacant` can still be
+        // false when a frame finishes decoding slightly past `due` (for
+        // example during PC-to-Switch 60 Hz drift). Only count a wake miss
+        // when the earliest queued picture was already available past GUARD.
+        let wake_late = now.saturating_sub(ready_at.map_or(due, |t| t.max(due))) > Self::GUARD;
+        self.misses = if late && wake_late && !self.vacant {
             self.misses + 1
         } else {
             0
@@ -161,8 +173,8 @@ mod tests {
                 let slot = c.due.unwrap();
                 assert!(slot >= floor && slot - floor < p);
                 assert_eq!((slot - origin).as_nanos() % p.as_nanos(), 0);
-                assert!(!c.take(slot - us(1), p, true));
-                assert!(c.take(slot, p, true));
+                assert!(!c.take(slot - us(1), p, true, None));
+                assert!(c.take(slot, p, true, None));
             }
             assert_eq!(c.late, 0);
             assert!(c.cooldown.is_zero());
@@ -175,14 +187,14 @@ mod tests {
         let p = us(16667);
         c.update(us(0), p, Some(us(0)));
         assert_eq!(c.due, Some(us(13467)));
-        assert!(!c.take(us(13466), p, true));
+        assert!(!c.take(us(13466), p, true, None));
         c.update(us(13700), p, Some(us(13700)));
-        assert!(c.take(us(13700), p, true));
-        assert!(!c.take(us(13701), p, true));
+        assert!(c.take(us(13700), p, true, None));
+        assert!(!c.take(us(13701), p, true, None));
         c.update(us(16700), p, Some(us(23)));
         assert_eq!(c.due, Some(us(30144)));
-        assert!(c.take(us(80000), p, true));
-        assert!(!c.take(us(80001), p, true));
+        assert!(c.take(us(80000), p, true, None));
+        assert!(!c.take(us(80001), p, true, None));
         assert_eq!((c.selected, c.late), (2, 1));
     }
 
@@ -215,7 +227,7 @@ mod recovery_tests {
             let mut c = DisplayClock::default();
             c.update(us(0), period, Some(us(0)));
             let now = us(13467 + delay);
-            assert!(c.take(now, period, true));
+            assert!(c.take(now, period, true, None));
             c.update(now, period, Some(us((13467 + delay) % 16667)));
             let due = c.due.unwrap();
             assert!(due >= now + period * 3 / 4);
@@ -227,12 +239,12 @@ mod recovery_tests {
         let mut c = DisplayClock::default();
         let p = us(16667);
         c.update(us(0), p, Some(us(0)));
-        assert!(!c.take(us(13467), p, false));
+        assert!(!c.take(us(13467), p, false, None));
         c.update(us(13567), p, Some(us(13567)));
-        assert!(c.take(us(13567), p, true));
+        assert!(c.take(us(13567), p, true, None));
         for _ in 0..3 {
             let now = c.due.unwrap() + us(700);
-            assert!(c.take(now, p, true));
+            assert!(c.take(now, p, true, Some(c.due.unwrap() - us(1000))));
             c.update(now, p, Some(us(14167)));
         }
         assert_eq!(c.due, None);
@@ -245,5 +257,39 @@ mod recovery_tests {
         }
         c.update(us(500000), p, Some(us(0)));
         assert_eq!(c.due, Some(us(509967)));
+    }
+
+    #[test]
+    fn display_clock_late_decode_arrival_without_empty_poll_does_not_cooldown() {
+        let mut c = DisplayClock::default();
+        let p = us(16667);
+        c.update(us(0), p, Some(us(0)));
+        // Simulate Switch wait_on_platform sleeping on decoder output when the
+        // queue is empty: no empty poll runs at due, and six consecutive frames
+        // finish decoding 700 us past due with prompt 40 us render wakes.
+        for i in 0..6 {
+            let due = c.due.unwrap();
+            let decoded = due + us(700 + i * 50);
+            let now = decoded + us(40);
+            c.update(now, p, Some(us(now.as_micros() as u64 % 16667)));
+            assert!(c.take(now, p, true, Some(decoded)));
+            assert!(c.cooldown.is_zero(), "false cooldown on frame {i}");
+        }
+        assert_eq!(c.losses, 0);
+        assert!(c.due.is_some());
+
+        // A genuinely late render wake after a late decode still counts toward
+        // cooldown protection.
+        for _ in 0..3 {
+            let due = c.due.unwrap();
+            let decoded = due + us(200);
+            let now = decoded + us(700);
+            c.update(now, p, Some(us(now.as_micros() as u64 % 16667)));
+            assert!(c.take(now, p, true, Some(decoded)));
+        }
+        let next = c.due.unwrap();
+        c.update(next, p, Some(us(next.as_micros() as u64 % 16667)));
+        assert_eq!(c.due, None);
+        assert_eq!(c.losses, 1);
     }
 }

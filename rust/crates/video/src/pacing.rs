@@ -347,6 +347,11 @@ impl<T> FrameQueue<T> {
         self.queue.back().map(|entry| &entry.frame)
     }
 
+    /// Decode completion timestamp of the earliest picture currently queued.
+    pub fn oldest_ready(&self) -> Option<Duration> {
+        self.queue.front().map(|entry| entry.timing.decode_done)
+    }
+
     /// Both pictures must already belong to the owner before a catch-up.
     pub fn pair(&self) -> Option<(&T, &T)> {
         (self.queue.len() == 2).then(|| (&self.queue[0].frame, &self.queue[1].frame))

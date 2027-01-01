@@ -456,7 +456,8 @@ impl Owner {
                 };
                 self.clock.due = self.clock.slot(self.period, Some(at));
             }
-            if !self.clock.take(now, self.period, queued) {
+            let ready_at = self.queue.as_ref().and_then(|q| q.frames.oldest_ready());
+            if !self.clock.take(now, self.period, queued, ready_at) {
                 return false;
             }
             self.next = self.clock.due.unwrap();
