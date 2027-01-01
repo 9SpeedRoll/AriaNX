@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./options.sh
-switch_options 1 "$@"
+package_options "$@"
 version=$(tr -d '\r\n' < ../VERSION)
 name=AriaNX
 title="AriaNX"
@@ -22,7 +22,7 @@ nx="$DEVKITPRO/libnx"
 dk="$DEVKITPRO/devkitA64"
 arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
 tools="$DEVKITPRO/tools/bin"
-archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
+archive="build/target/aarch64-nintendo-switch-newlib/$archive_profile/lib$lib.a"
 out="build/$name"
 mkdir -p build
 cflags=(-O2 -Wall -Wextra -Werror -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")
@@ -45,10 +45,10 @@ if [[ $lib == artemis_client ]]; then
     if [[ ${ARTEMIS_SWITCH_USB_PROBE:-0} == 1 ]]; then
         check_private_usb_version "$version"
         main_flags+=(-DARTEMIS_USB_PROBE)
-        usb_parts=(link probe)
+        usb_parts=(link probe sendmmsg)
         usb_pid=1
         if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 ]]; then
-            usb_parts=(bulk)
+            usb_parts=(bulk sendmmsg)
             usb_pid=2
         fi
         for part in "${usb_parts[@]}"; do
@@ -69,10 +69,11 @@ fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid app version" >&2; exit 1; }
 export ARTEMIS_VERSION="$version"
 # The launcher has 15 printable bytes. Keep the sequence visible there and
-# retain the full alpha base in About and the update checker.
+# retain the full channel base in About and the update checker.
 launcher_version=$version
-if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-alpha\.([0-9]+)\.test\.([1-9][0-9]*)$ ]]; then
-    launcher_version="${BASH_REMATCH[1]}-a${BASH_REMATCH[2]}.test${BASH_REMATCH[3]}"
+if [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)-(alpha|beta)\.([0-9]+)\.test\.([1-9][0-9]*)$ ]]; then
+    channel=${BASH_REMATCH[2]:0:1}
+    launcher_version="${BASH_REMATCH[1]}-${channel}${BASH_REMATCH[3]}.test${BASH_REMATCH[4]}"
     if (( ${#launcher_version} > 15 )); then
         launcher_version=${launcher_version/.test/test}
     fi
@@ -127,6 +128,9 @@ link_program "$out" "${media_objects[@]}"
 undefined=$("$arm-nm" -u "$out.elf")
 if [[ -n "$undefined" ]]; then echo "Unresolved ELF symbols: $undefined" >&2; exit 1; fi
 "$arm-nm" --defined-only "$out.elf" > "$out.symbols"
+if [[ $lib == artemis_client ]]; then
+    perl check-tls-keys.pl "$out.symbols"
+fi
 # Cargo and native archives are shared between build variants. Reject stale
 # optional code in the final link, including after a richer previous build.
 check_feature() {

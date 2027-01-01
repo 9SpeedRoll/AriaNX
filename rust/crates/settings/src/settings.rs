@@ -132,6 +132,10 @@ impl Settings {
                 result.global.current_mapping_layout = 0;
             }
         }
+        // Import the former handheld opt-in until a General setting has been saved.
+        if !result.extra_settings.contains_key("rust_pinch_to_zoom") {
+            result.global.pinch_to_zoom = crate::VirtualOptions::load(dir).local_pinch;
+        }
         result.load_resolutions(dir)?;
         result.load_sidecars(dir)?;
         result.apollo_hosts = crate::apollo::Hosts::load(dir);
@@ -190,14 +194,6 @@ impl Settings {
     pub fn save_inherited_keyboard(&mut self, dir: &Path, kind: i32) -> io::Result<()> {
         patch_global(dir, "keyboard_type", json!(kind))?;
         self.stream.keyboard_type = kind;
-        Ok(())
-    }
-
-    /// Save only this device-wide choice, so other edits made during a
-    /// profile's stream stay out of the global settings.
-    pub fn save_vsync_aligned_pacing(&mut self, dir: &Path, enabled: bool) -> io::Result<()> {
-        patch_global(dir, "rust_vsync_aligned_pacing", json!(enabled))?;
-        self.global.vsync_aligned_pacing = enabled;
         Ok(())
     }
 

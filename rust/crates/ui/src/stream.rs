@@ -201,11 +201,13 @@ impl Stream<'_> {
                 },
             ),
             Hdr if self.caps.hdr => toggle("settings/request_hdr", p.request_hdr),
-            DecoderThreads => Row::choice(
+            DecoderThreads => Row::new(
                 f,
-                "settings/decoder_threads",
-                index(&THREADS, p.decoder_threads, 3),
-                [K("settings/zero_threads"), L("2"), L("3"), L("4")],
+                F("Software decoder threads"),
+                Control::Choice {
+                    selected: index(&THREADS, p.decoder_threads, 3),
+                    options: vec![K("settings/zero_threads"), L("2"), L("3"), L("4")],
+                },
             ),
             Hardware if !self.caps.desktop => {
                 toggle("settings/use_hw_decoding", p.use_hw_decoding).enabled(false)

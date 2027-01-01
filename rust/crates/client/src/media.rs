@@ -227,6 +227,12 @@ impl Video {
         let aligning = menu.align_video(self.clock_available, drain);
         #[cfg(not(feature = "switch-display-clock"))]
         let aligning = false;
+        if let Some(early) = self.early_images.as_mut().filter(|s| s.active()) {
+            early.expire(Instant::now());
+            if early.stopped {
+                menu.capture_startup_images(*early);
+            }
+        }
         let rotation = probe && menu.rotation_active();
         if probe && (menu.visible() || !self.triple_buffer) {
             menu.stop_probe(if menu.visible() {
@@ -496,6 +502,7 @@ impl Video {
         }
         // Wait for a fresh candidate. Only restart closes the menu, so keep
         // processing menu repaints while a frame action waits for video.
+        #[cfg(feature = "switch-renderer-restart")]
         let (manual, manual_skip) = {
             use artemis_overlay::Action;
             let waiting = next.is_none()
@@ -518,12 +525,13 @@ impl Video {
                 menu.take_renderer_request(input_lent || !valid)
                     .filter(|_| valid)
             };
-            #[cfg(feature = "switch-renderer-restart")]
-            let restart = request == Some(Action::RestartRenderer) && input_lent;
-            #[cfg(not(feature = "switch-renderer-restart"))]
-            let restart = false;
-            (restart, request == Some(Action::SkipNextFrame))
+            (
+                request == Some(Action::RestartRenderer) && input_lent,
+                request == Some(Action::SkipNextFrame),
+            )
         };
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        let (manual, manual_skip) = (false, false);
         let intervention = manual || manual_skip || menu.overlay().renderer_request.is_some();
         let mut queue_sample = None;
         if let Some(fresh) = next
@@ -744,7 +752,8 @@ impl Video {
                 );
                 self.display = Some((renderer, size, output));
                 if let Some(early) = &mut self.early_images {
-                    *early = Startup::default();
+                    early.renderer_opened();
+                    menu.capture_startup_images(*early);
                 }
                 #[cfg(feature = "switch-display-sweep")]
                 {
@@ -1082,29 +1091,34 @@ impl Video {
         // A reservation moves the next dequeue forward. Ordinary preparation
         // still retires the command slot and consumes the image fence once.
         let mut saved = None;
-        if let Some(early) = self
-            .early_images
-            .as_mut()
-            .filter(|s| !aligning && !in_place && !s.stopped)
-        {
-            if !direct
-                || !connection.can_present()
-                || !self.player.is_current_generation(generation)
+        if let Some(early) = self.early_images.as_mut() {
+            let was_active = early.active();
+            if in_place {
+                early.cancel("in_place");
+            } else if !direct {
+                early.cancel("fallback");
+            } else if !connection.can_present() {
+                early.cancel("disconnected");
+            } else if !self.player.is_current_generation(generation) {
+                early.cancel("generation_changed");
+            } else if drain || menu.visible() {
+                early.cancel("interrupted");
+            } else if next.is_some()
+                && early.eligible(aligning, in_place, option_env!("ARTEMIS_VERSION"))
             {
-                early.stopped = true;
-            } else if next.is_some() && !drain && !menu.visible() {
                 // Snapshot the completed frame before dequeue resets the
                 // cached reply and starts the next frame's acquisition time.
-                saved = Some((
-                    Instant::now(),
-                    display.timings(),
-                    display.consumer_running_behind(),
-                ));
+                let now = Instant::now();
+                saved = Some((now, display.timings(), display.consumer_running_behind()));
                 early
-                    .after_present(display.last_image(), || display.try_reserve_next_image())
+                    .after_present_at(display.last_image(), now, || {
+                        display.try_reserve_next_image()
+                    })
                     .map_err(|_| "Display image acquisition failed")?;
             }
-            menu.capture_startup_images(*early);
+            if was_active {
+                menu.capture_startup_images(*early);
+            }
         }
         if !direct {
             let conversion = self.measure.then(Instant::now);
@@ -1730,7 +1744,7 @@ pub fn play(
     if !input_only && !testing && choice == Launch::Normal {
         menu.offer_frame_recovery();
         if cfg!(feature = "switch-display-clock") {
-            menu.offer_display_clock(library.settings.global.vsync_aligned_pacing);
+            menu.offer_preset_clock();
         } else if cfg!(feature = "switch-in-place") {
             menu.offer_in_place();
         }
@@ -1739,7 +1753,12 @@ pub fn play(
     let mut virtual_controls =
         crate::virtual_controls::VirtualControls::load(library.home(), input_only);
     let initial_mode = mode();
-    virtual_controls.sync(&mut pads, initial_mode, profile.pointer_mode)?;
+    virtual_controls.sync(
+        &mut pads,
+        initial_mode,
+        profile.pointer_mode,
+        !input_only && menu.live().pinch_to_zoom,
+    )?;
     let viewport = screen(initial_mode);
     let screen_size = (viewport.width, viewport.height);
     menu.configure(&app.name, library.home(), screen_size);
@@ -1787,7 +1806,10 @@ pub fn play(
         controllers: initial.controllers,
     };
     let queue_size = profile.frames_queue_size.clamp(1, 16);
-    let early_images = low_early.unwrap_or(
+    let startup_scope = !input_only
+        && triple_buffer
+        && ((choice == Launch::Normal && !testing && !trial) || low_early.is_some());
+    let early_requested = low_early.unwrap_or(
         !input_only
             && triple_buffer
             && choice == Launch::Normal
@@ -1799,7 +1821,7 @@ pub fn play(
         queue_size,
         tuning,
         library.settings.global.auto_display_queue_recovery,
-        early_images,
+        early_requested,
     );
     let (renderer, receiver) = artemis_playback::switch_channel(queue_size as usize)
         .ok_or("Invalid video queue length")?;
@@ -1970,7 +1992,7 @@ pub fn play(
         diagnostic_steering: false,
         recording_drain: false,
         triple_buffer,
-        early_images: early_images.then(Startup::default),
+        early_images: startup_scope.then(|| Startup::new(early_requested)),
         images: (!input_only && triple_buffer).then(ImageRotation::default),
         auto_queue: (!input_only && library.settings.global.auto_display_queue_recovery)
             .then(DisplayRecovery::default),
@@ -2045,6 +2067,16 @@ pub fn play(
     });
     let mut next_sample = 0;
     let mut network_tick = epoch.checked_sub(Duration::from_secs(2)).unwrap_or(epoch);
+    let stop_audio = control.clone();
+    let stop_decoder = video.player.stop_request();
+    let stop_connection = connection.stop_request();
+    let _stop = crate::app_lifecycle::on_stop(move || {
+        if let Some(audio) = stop_audio {
+            audio.request_stop();
+        }
+        stop_decoder();
+        stop_connection();
+    });
     let mut background = false;
     #[cfg(feature = "switch-display-sweep")]
     let mut can_resume = (run_sweep && matches!(choice, Launch::Check | Launch::Requested))
@@ -2131,9 +2163,12 @@ pub fn play(
             }
             let now = epoch.elapsed().as_millis() as u64;
             let output = mode();
-            video
-                .virtual_controls
-                .sync(pads, output, menu.live().profile.pointer_mode)?;
+            video.virtual_controls.sync(
+                pads,
+                output,
+                menu.live().profile.pointer_mode,
+                !input_only && menu.live().pinch_to_zoom,
+            )?;
             video.watch.mark(Step::Controls);
             let visible = input_only
                 || video
@@ -2693,9 +2728,23 @@ pub fn play(
         }
         std::thread::sleep(Duration::from_millis(8));
     }
+    let background = background || crate::app_lifecycle::wake_pending();
+    if background && saved.is_err() {
+        if let Some(log) = logging {
+            log.stream(
+                Severity::Warning,
+                "Could not save live settings during sleep",
+            );
+            log.flush();
+        }
+    }
     let confirmed = !testing && !input_only && connection.host_accepted();
     if exiting {
-        if confirmed {
+        if crate::lifecycle::quit_on_exit(
+            confirmed,
+            background,
+            matches!(outcome, Ok(End::Exit | End::Quit)),
+        ) {
             let quit = host
                 .after_stream_started(app)
                 .and_then(|mut h| h.cancel_on_exit(app));
@@ -2714,7 +2763,13 @@ pub fn play(
         stopped?;
     }
     joined?;
-    if (background && confirmed) || matches!(outcome, Ok(End::Quit)) {
+    // A suspend may arrive during teardown, after the original decision.
+    // Let the browser revalidate the host only once all owners have retired.
+    if background {
+        saved?;
+        return Ok(End::Refresh);
+    }
+    if matches!(outcome, Ok(End::Quit)) {
         if saved.is_err() {
             if let Some(log) = logging {
                 log.stream(
@@ -2727,7 +2782,7 @@ pub fn play(
     }
     saved?;
     #[cfg(feature = "switch-display-sweep")]
-    if matches!(outcome, Ok(End::NextBank(_))) && (!confirmed || background) {
+    if matches!(outcome, Ok(End::NextBank(_))) && !confirmed {
         return Ok(End::Refresh);
     }
     outcome

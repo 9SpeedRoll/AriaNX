@@ -840,7 +840,7 @@ enum Dialog {
     Buttons(Chord),
 }
 pub struct Preferences {
-    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
+    catalog: Option<crate::localized::SharedCatalog>,
     saved_theme: artemis_settings::Theme,
     menu: Menu,
     list_bottom: Option<usize>,
@@ -1335,36 +1335,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[cfg(all(feature = "switch-display-clock", not(target_os = "horizon")))]
-    fn vsync_setting_previews() {
-        use artemis_display::{Frame, Mode, Renderer};
-        let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
-            return;
-        };
-        let mut t = Test::new("vsync-preview");
-        let mut renderer = Renderer::default();
-        for (locale, _) in &artemis_locale::APP_LOCALES[1..] {
-            t.lib.settings.global.app_locale = (*locale).into();
-            for on in [true, false] {
-                t.lib.settings.global.vsync_aligned_pacing = on;
-                let mut p = Preferences::settings(&t.lib).unwrap();
-                p.menu.select_tab(2);
-                t.focus(&mut p, Field::VsyncAlignedPacing);
-                for mode in [Mode::Handheld, Mode::Docked] {
-                    let mut frame = Frame::new(mode);
-                    renderer.draw(&mut frame, &p.display());
-                    let state = if on { "on" } else { "off" };
-                    let file = format!("vsync-home-{state}-{locale}-{}.png", mode.dimensions().1);
-                    let path = std::path::Path::new(&dir).join(file);
-                    frame
-                        .write_png(std::io::BufWriter::new(fs::File::create(path).unwrap()))
-                        .unwrap();
-                }
-            }
-        }
-    }
-
     // Render the real controls with example settings, without reading a user's library.
     #[test]
     #[cfg(not(target_os = "horizon"))]
@@ -1380,9 +1350,11 @@ mod tests {
         fixture.lib.settings.global.show_performance_tab = true;
         fixture.lib.settings.global.raw_usb_mouse = true;
         for (file, tab, field, theme) in [
-            ("performance", 2, Field::ShowFps, Theme::AriaLight),
+            ("video", 0, Field::PerformanceProfile, Theme::AriaDark),
+            ("performance", 0, Field::ShowFps, Theme::AriaLight),
+            ("advanced", 2, Field::DecoderThreads, Theme::AriaDark),
             ("mouse", 1, Field::RawUsbMouse, Theme::AriaDark),
-            ("general", 3, Field::Theme, Theme::AriaLight),
+            ("general", 3, Field::PinchToZoom, Theme::AriaLight),
         ] {
             fixture.lib.settings.global.theme = theme;
             let mut prefs = Preferences::settings(&fixture.lib).unwrap();
@@ -1659,6 +1631,7 @@ mod tests {
     fn malformed_replies_recover_and_keyboard_exit_drops_draft() {
         let mut t = Test::new("ime");
         let mut p = Preferences::settings(&t.lib).unwrap();
+        p.menu.select_tab(2);
         t.focus(&mut p, Field::CustomResolution);
         t.stay(&mut p, &[A, DOWN]);
         for invalid in ["12345", "12x", "12\0", "1\n"] {

@@ -117,6 +117,7 @@ fn global_edits_never_change_saved_profiles() {
         video.apply(ProfileName, Text("x".into())),
         Err(Error::Hidden)
     );
+    let mut video = SettingsPage::new(&mut settings, Page::Video, Capabilities::default());
     video.apply(LowLatency, Select(1)).unwrap();
     assert_eq!(video.settings().stream.fps, 60);
     assert_eq!(video.settings().stream.client_refresh_rate_x100, 0);
@@ -361,7 +362,7 @@ fn imported_global_resolution_and_queue_are_visible_without_expanding_named_pres
         assert!(matches!(row.control, Control::Choice { selected, .. } if selected == index));
         page.apply(field, Select(index)).unwrap();
     }
-    let mut page = SettingsPage::new(&mut s, Page::Performance, caps);
+    let mut page = SettingsPage::new(&mut s, Page::Video, caps);
     page.apply(LowLatency, Select(1)).unwrap();
     assert_eq!(page.settings().stream.resolution_height, 900);
     assert_eq!(page.settings().stream.frames_queue_size, 8);

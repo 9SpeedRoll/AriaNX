@@ -1,12 +1,15 @@
 //! Translate freshly built pages once, before presentation. The controller and
 //! the displayed page must come from the same snapshot. Never translate model data.
 //!
-//! The host browser and stream menu share a single cached catalog per UI thread.
+//! The host browser and stream menu share a single cached catalog for the UI.
 //! Text output uses Unicode on desktop and the single-byte fallback on libnx.
 use artemis_display::Page;
 pub use artemis_locale::Catalog;
 use artemis_overlay::{Overlay, Page as OverlayPage};
-use std::{cell::RefCell, rc::Rc};
+#[cfg(not(target_os = "horizon"))]
+pub type SharedCatalog = std::rc::Rc<Catalog>;
+#[cfg(target_os = "horizon")]
+pub type SharedCatalog = std::sync::Arc<Catalog>;
 
 mod host;
 pub use host::{host, host_console, status};
@@ -16,31 +19,42 @@ mod tests;
 struct Cached {
     preference: &'static str,
     system: String,
-    catalog: Option<Rc<Catalog>>,
+    catalog: Option<SharedCatalog>,
 }
 
 /// Cache only app resources. Never keep page, host, or keyboard data here.
 /// Returning None on malformed embedded resources leaves English UI intact.
-pub fn catalog(preference: &str, system: &str) -> Option<Rc<Catalog>> {
-    thread_local! {
-        static LAST: RefCell<Option<Cached>> = const { RefCell::new(None) };
-    }
+pub fn catalog(preference: &str, system: &str) -> Option<SharedCatalog> {
     let preference = artemis_locale::normalize_app_locale(preference);
     let system = if preference == "auto" { system } else { "" };
-    LAST.with_borrow_mut(|last| {
+    let lookup = |last: &mut Option<Cached>| {
         if let Some(entry) = last {
             if entry.preference == preference && entry.system == system {
                 return entry.catalog.clone();
             }
         }
-        let catalog = Catalog::new(preference, system).ok().map(Rc::new);
+        let catalog = Catalog::new(preference, system)
+            .ok()
+            .map(SharedCatalog::new);
         *last = Some(Cached {
             preference,
             system: system.into(),
             catalog: catalog.clone(),
         });
         catalog
-    })
+    };
+    #[cfg(target_os = "horizon")]
+    {
+        // Avoid consuming a libnx TLS key for the single Switch UI.
+        static LAST: std::sync::Mutex<Option<Cached>> = std::sync::Mutex::new(None);
+        lookup(&mut LAST.lock().unwrap())
+    }
+    #[cfg(not(target_os = "horizon"))]
+    {
+        use std::cell::RefCell;
+        thread_local! { static LAST: RefCell<Option<Cached>> = const { RefCell::new(None) }; }
+        LAST.with_borrow_mut(lookup)
+    }
 }
 
 fn translate(c: &Catalog, text: &mut String) {

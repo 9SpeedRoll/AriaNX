@@ -519,6 +519,13 @@ impl Browser {
         &self.filter
     }
 
+    /// A confirmation belongs to the input and host state that opened it.
+    pub fn interrupt(&mut self) {
+        self.prompt = None;
+        self.web = None;
+        self.clear_status();
+    }
+
     /// Call after storing a host, or after deleting one with the new selection.
     pub fn saved(&mut self, host: usize) {
         *self = Self {

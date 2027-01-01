@@ -33,9 +33,46 @@ impl Traffic {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UdpTelemetry {
+    pub video_rcvbuf: u32,
+    pub video_sndbuf: u32,
+    pub sent_datagrams: u32,
+    pub send_would_block: u32,
+    pub send_errors: u32,
+    pub recv_errors: u32,
+    pub dropped_oversized: u32,
+    pub video_rtp_packets: u32,
+    pub video_rtp_gaps: u32,
+    pub max_batch: u16,
+    pub last_errno: i32,
+}
+impl UdpTelemetry {
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line
+            .strip_prefix("ARIA_LINK_UDP ")?
+            .split_ascii_whitespace();
+        let data = Self {
+            video_rcvbuf: fields.next()?.parse().ok()?,
+            video_sndbuf: fields.next()?.parse().ok()?,
+            sent_datagrams: fields.next()?.parse().ok()?,
+            send_would_block: fields.next()?.parse().ok()?,
+            send_errors: fields.next()?.parse().ok()?,
+            recv_errors: fields.next()?.parse().ok()?,
+            dropped_oversized: fields.next()?.parse().ok()?,
+            video_rtp_packets: fields.next()?.parse().ok()?,
+            video_rtp_gaps: fields.next()?.parse().ok()?,
+            max_batch: fields.next()?.parse().ok()?,
+            last_errno: fields.next()?.parse().ok()?,
+        };
+        fields.next().is_none().then_some(data)
+    }
+}
+
 enum Event {
     Status(State),
     Sample(Instant, Traffic),
+    Udp(UdpTelemetry),
 }
 
 fn parse_port(config: impl BufRead) -> Option<u16> {
@@ -120,6 +157,10 @@ impl Bulk {
         let (at, traffic) = self.helper.as_ref()?.sample?;
         (at.elapsed() < Duration::from_millis(2500)).then_some(traffic)
     }
+    #[allow(dead_code)]
+    pub fn udp_telemetry(&self) -> Option<UdpTelemetry> {
+        self.helper.as_ref()?.udp
+    }
     pub fn recheck(&mut self) {
         self.checked = None;
     }
@@ -179,6 +220,7 @@ struct Helper {
     child: Child,
     events: mpsc::Receiver<Event>,
     sample: Option<(Instant, Traffic)>,
+    udp: Option<UdpTelemetry>,
     readers: Vec<thread::JoinHandle<()>>,
     ready: bool,
     started: Instant,
@@ -210,7 +252,7 @@ impl Helper {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        let (tx, events) = mpsc::sync_channel(4);
+        let (tx, events) = mpsc::sync_channel(16);
         let readers = vec![
             read_events(child.stdout.take().unwrap(), tx.clone(), true),
             read_events(child.stderr.take().unwrap(), tx, false),
@@ -220,6 +262,7 @@ impl Helper {
             events,
             readers,
             sample: None,
+            udp: None,
             ready: false,
             started: Instant::now(),
         })
@@ -241,6 +284,10 @@ impl Helper {
                     self.sample = (data.elapsed_ms > 0).then_some((at, data));
                 }
                 Event::Sample(..) => {}
+                Event::Udp(data) if self.ready => {
+                    self.udp = Some(data);
+                }
+                Event::Udp(..) => {}
             }
         }
         if !running || (!self.ready && self.started.elapsed() > Duration::from_secs(6)) {
@@ -282,6 +329,8 @@ fn read_events(
             } else if stdout {
                 if let Some(data) = Traffic::parse(&line) {
                     let _ = tx.try_send(Event::Sample(Instant::now(), data));
+                } else if let Some(data) = UdpTelemetry::parse(&line) {
+                    let _ = tx.try_send(Event::Udp(data));
                 }
                 continue;
             } else if line.contains("No probe detected") {
@@ -540,5 +589,28 @@ mod tests {
         assert_eq!(bulk.poll(Some(port)), State::NoHost);
         assert!(!bulk.running());
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn parses_udp_telemetry_without_disturbing_traffic_parser() {
+        let line = "ARIA_LINK_UDP 2097152 262144 1200 1 0 0 0 1190 2 15 10035";
+        assert_eq!(Traffic::parse(line), None);
+        assert_eq!(
+            UdpTelemetry::parse(line),
+            Some(UdpTelemetry {
+                video_rcvbuf: 2_097_152,
+                video_sndbuf: 262_144,
+                sent_datagrams: 1200,
+                send_would_block: 1,
+                send_errors: 0,
+                recv_errors: 0,
+                dropped_oversized: 0,
+                video_rtp_packets: 1190,
+                video_rtp_gaps: 2,
+                max_batch: 15,
+                last_errno: 10035,
+            })
+        );
+        assert_eq!(UdpTelemetry::parse("ARIA_LINK_UDP 1 2"), None);
     }
 }

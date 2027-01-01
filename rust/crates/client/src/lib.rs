@@ -1,6 +1,8 @@
 //! Artemis application logic shared by the desktop client and Switch front end.
 pub mod about;
 pub mod address;
+#[cfg(any(test, target_os = "horizon"))]
+mod app_lifecycle;
 pub mod art;
 mod benchmarks;
 #[cfg(any(

@@ -2,6 +2,23 @@ use artemis_settings::*;
 use serde_json::json;
 
 #[test]
+fn software_threads_default_to_four_and_preserve_existing_profiles() {
+    assert_eq!(Settings::default().stream.decoder_threads, 4);
+    let mut store = ProfileStore::default();
+    assert!(store.add_missing_defaults() > 0);
+    assert!(store.list().iter().all(|p| p.decoder_threads == 4));
+    assert_eq!(Profile::from_json(json!({})).unwrap().decoder_threads, 4);
+    for count in [0, 2, 3, 4] {
+        let saved = Profile::from_json(json!({"decoder_threads": count})).unwrap();
+        assert_eq!(saved.decoder_threads, count);
+        assert_eq!(
+            Profile::from_json(saved.to_json()).unwrap().decoder_threads,
+            count
+        );
+    }
+}
+
+#[test]
 fn rcas_starts_off_for_global_and_named_launches_but_respects_saved_choices() {
     let mut settings = Settings::default();
     let mut store = ProfileStore::default();

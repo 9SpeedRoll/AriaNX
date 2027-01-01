@@ -70,7 +70,15 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
         }
     }
     page.footer = if let Some(message) = page.footer.strip_prefix("B  Back       ") {
-        format!("B  {}       {}", c.frontend("Back"), status(c, message))
+        let message = if message == "Another app is running. Press \u{e0f0} to quit it first." {
+            replace_minus_glyph(&status(
+                c,
+                "Another app is running. Press - to quit it first.",
+            ))
+        } else {
+            status(c, message)
+        };
+        format!("B  {}       {message}", c.frontend("Back"))
     } else if let Some(task) = page.footer.strip_prefix("B  Cancel       ") {
         format!("B  {}       {}", c.frontend("Cancel"), cancel_task(c, task))
     } else {
@@ -149,7 +157,33 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
     }
 }
 
+fn replace_minus_glyph(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 2);
+    for (i, ch) in text.char_indices() {
+        if ch == '-'
+            && !(i > 0
+                && bytes[i - 1].is_ascii_alphanumeric()
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_alphanumeric))
+        {
+            out.push('\u{e0f0}');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn cancel_task(c: &Catalog, task: &str) -> String {
+    if let Some(host) = task
+        .strip_prefix("Connecting to ")
+        .and_then(|s| s.strip_suffix("..."))
+        .filter(|s| !s.is_empty())
+    {
+        return c
+            .frontend("Connecting to {host}...")
+            .replace("{host}", host);
+    }
     if let Some(progress) = task.strip_prefix("Checking connection... ").filter(|rest| {
         rest.split_once(" / ").is_some_and(|(a, b)| {
             !a.is_empty()
@@ -162,6 +196,9 @@ fn cancel_task(c: &Catalog, task: &str) -> String {
     }) {
         return format!("{} {progress}", c.frontend("Checking connection..."));
     }
+    if let Some(text) = task.strip_prefix("Y  Retry       ") {
+        return format!("Y  {}       {}", c.frontend("Retry"), c.frontend(text));
+    }
     if matches!(
         task,
         "Checking host..."
@@ -173,6 +210,10 @@ fn cancel_task(c: &Catalog, task: &str) -> String {
             | "Loading applications..."
             | "Testing address..."
             | "Waiting for remote access..."
+            | "Waiting for Wi-Fi..."
+            | "Waiting for VPN..."
+            | "Waiting for Aria Link..."
+            | "Host unavailable. Retrying..."
     ) {
         return c.frontend(task).to_owned();
     }

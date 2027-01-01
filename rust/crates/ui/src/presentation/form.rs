@@ -107,10 +107,6 @@ impl Menu {
                 }
                 if let Some(help) = &row.help {
                     item.help = help.resolve(&self.catalog).into();
-                    if let Some(on) = row.help_default {
-                        let word = self.catalog.frontend(artemis_locale::on_off(on));
-                        item.help = item.help.replace("{}", word);
-                    }
                 }
                 item.enabled = row.enabled;
                 item.adjustable = row.enabled

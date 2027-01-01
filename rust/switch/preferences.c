@@ -4,6 +4,7 @@
 #include <string.h>
 
 extern uint64_t artemis_poll_input(void);
+extern int artemis_keyboard_status(void);
 
 uint64_t artemis_preferences_language(void) {
     u64 code = 0;
@@ -23,8 +24,9 @@ int artemis_preferences_keyboard(const char *title, const char *guide,
     if (!title || !guide || !initial || !out || capacity < 4096 || !limit || limit > 120)
         return -1;
     memset(out, 0, capacity);
-    if (!appletMainLoop())
-        return -2;
+    int status = artemis_keyboard_status();
+    if (status != 1)
+        return status;
     SwkbdConfig keyboard;
     if (R_FAILED(swkbdCreate(&keyboard, 0)))
         return -1;
@@ -48,8 +50,9 @@ int artemis_preferences_keyboard(const char *title, const char *guide,
     swkbdClose(&keyboard);
 
     // Drain the submit/cancel edge so it cannot also activate a menu item.
-    if (artemis_poll_input() == UINT64_MAX)
-        return -2;
+    status = artemis_keyboard_status();
+    if (status != 1)
+        return status;
     if (R_FAILED(rc))
         return rc == MAKERESULT(Module_Libnx, LibnxError_LibAppletBadExit) ? 0 : -1;
     return 1;

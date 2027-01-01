@@ -156,7 +156,7 @@ impl Overlay {
         match self.page {
             Page::Quick => {
                 let touch = ["Touchpad", "Touchscreen", "Direct mouse", "Off"];
-                vec![
+                let mut rows = vec![
                     row(Open(Page::Keyboard), "Show keyboard", ""),
                     row(Pointer, "Touch screen", touch[p.pointer_mode.choice()]),
                     shortcut(pad::close_window(self.os), self.os),
@@ -178,7 +178,11 @@ impl Overlay {
                     } else {
                         row(Confirm { quit: false }, "Disconnect", "Keep PC session")
                     },
-                ]
+                ];
+                if self.caps.local_zoom && p.pointer_mode == PointerMode::Multitouch {
+                    rows.insert(2, toggle(PinchToZoom, "Pinch to zoom", l.pinch_to_zoom));
+                }
+                rows
             }
             Page::Shortcuts => pad::shortcut_menu(self.os)
                 .into_iter()
@@ -634,7 +638,11 @@ impl Overlay {
         } else {
             format!("{on} · waiting for VSync")
         };
-        Some(row(Action::DisplayClock, "VSync-aligned pacing", detail))
+        Some(row(
+            Action::DisplayClock,
+            "VSync-aligned pacing (this stream only)",
+            detail,
+        ))
     }
 
     fn in_place_row(&self) -> Option<Row> {
@@ -651,27 +659,34 @@ impl Overlay {
     }
 
     fn renderer_rows(&self) -> impl Iterator<Item = Row> {
-        (self.frame_recovery
-            && !self.comparison_status.running()
-            && !matches!(
-                self.comparison_status,
-                ComparisonStatus::DrainSaving
-                    | ComparisonStatus::Saving
-                    | ComparisonStatus::ExtremeSaving { .. }
-            ))
-        .then(|| {
-            [
-                #[cfg(feature = "switch-renderer-restart")]
-                row(
-                    Action::RestartRenderer,
-                    "Restart renderer",
-                    "Test build only",
-                ),
-                row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
-            ]
-        })
-        .into_iter()
-        .flatten()
+        #[cfg(feature = "switch-renderer-restart")]
+        {
+            (self.frame_recovery
+                && !self.comparison_status.running()
+                && !matches!(
+                    self.comparison_status,
+                    ComparisonStatus::DrainSaving
+                        | ComparisonStatus::Saving
+                        | ComparisonStatus::ExtremeSaving { .. }
+                ))
+            .then(|| {
+                [
+                    row(
+                        Action::RestartRenderer,
+                        "Restart renderer",
+                        "Test build only",
+                    ),
+                    row(Action::SkipNextFrame, "Skip one frame", "Reduce GPU delay"),
+                ]
+            })
+            .into_iter()
+            .flatten()
+        }
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        {
+            let _ = self.frame_recovery;
+            std::iter::empty()
+        }
     }
 
     fn performance_rows(&self, pacing: Row) -> Vec<Row> {

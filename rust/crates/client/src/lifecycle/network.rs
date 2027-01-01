@@ -45,6 +45,20 @@ impl<T: Send + 'static> Reader<T> {
         Ok(Session(slot))
     }
 
+    /// Borrow the existing reader for a browser wake probe without
+    /// holding its session lock across UI frames or a cancelled reconnect.
+    pub(crate) fn wake_probe(
+        &self,
+        due: bool,
+        read: impl Fn() -> T + Send + 'static,
+    ) -> Result<Option<T>, &'static str> {
+        let mut slot = self.0.try_lock().map_err(|_| "Network reader busy")?;
+        if slot.is_none() {
+            *slot = Some(Refresh::start(read).map_err(|_| "Cannot start network reader")?);
+        }
+        Ok(slot.as_mut().unwrap().poll(due))
+    }
+
     pub(crate) fn browser_ready(&self) -> bool {
         self.0
             .try_lock()
@@ -148,6 +162,34 @@ impl<T: Send + 'static> Refresh<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_probe_reuses_the_reader_and_never_blocks_the_browser() {
+        let reader = Reader::<u32>::new();
+        let (release, blocked) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+        assert_eq!(
+            reader
+                .wake_probe(true, move || { blocked.recv_timeout(timeout).unwrap_or(7) })
+                .unwrap(),
+            None
+        );
+        for _ in 0..100 {
+            assert_eq!(reader.wake_probe(false, || unreachable!()).unwrap(), None);
+        }
+        release.send(7).unwrap();
+        drop(release);
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(sample) = reader.wake_probe(false, || unreachable!()).unwrap() {
+                assert_eq!(sample, 7);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(reader.finish(deadline));
+    }
 
     #[test]
     fn busy_ticks_never_queue_and_suspended_reads_cannot_change_the_link() {

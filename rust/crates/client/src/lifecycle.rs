@@ -129,10 +129,15 @@ pub(crate) fn schedule_decoder() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Continue,
-    /// A confirmed HOME/sleep transition. Only a connected session for a
-    /// confirmed application may also request a host quit.
+    /// Local teardown only. A suspended session never quits the host app.
     Disconnect,
     Exit,
+}
+
+/// Preserve an intentional Quit if an app exit interrupts local cleanup.
+/// A GPU timeout alone, or a sleep, never authorizes a host command.
+pub(crate) fn quit_on_exit(accepted: bool, suspended: bool, requested: bool) -> bool {
+    accepted && !suspended && requested
 }
 
 /// The network and applet queues are independent. An applet poll can wait for
@@ -153,21 +158,16 @@ pub(crate) fn before_present(action: Action, current: impl FnOnce() -> bool) -> 
     }
 }
 
-// Keep these bits in sync with the applet event batch in rust/switch/main.c.
-const EXIT: u32 = 1;
-const BACKGROUND: u32 = 2;
-const LIBRARY_APPLET: u32 = 4;
-const RESUME: u32 = 8;
-const KEEP_STREAM: u32 = 16;
+// Keep these bits in sync with the applet event batch in rust/switch/lifecycle.h.
+use crate::app_lifecycle::{suspended, BACKGROUND, EXIT, KEEP_STREAM, LIBRARY_APPLET, RESUME};
 
 fn decide(events: u32) -> Action {
     if events & EXIT != 0 {
         Action::Exit
-    } else if events & (BACKGROUND | KEEP_STREAM) == BACKGROUND {
+    } else if suspended(events) && events & KEEP_STREAM == 0 {
         Action::Disconnect
     } else {
-        // OutOfFocus includes our own software keyboard. A resume notification
-        // alone cannot tell us why the application temporarily lost focus.
+        // A library applet alone includes our own software keyboard.
         Action::Continue
     }
 }
@@ -450,15 +450,12 @@ mod tests {
             before_present(decide(BACKGROUND | KEEP_STREAM), || true),
             None
         );
-        assert_eq!(
-            before_present(decide(LIBRARY_APPLET | RESUME), || true),
-            None
-        );
+        assert_eq!(before_present(decide(LIBRARY_APPLET), || true), None);
     }
 
     #[test]
     fn software_keyboard_does_not_cancel_a_stream() {
-        for events in [0, LIBRARY_APPLET, RESUME, LIBRARY_APPLET | RESUME] {
+        for events in [0, LIBRARY_APPLET] {
             assert_eq!(decide(events), Action::Continue);
         }
     }
@@ -466,6 +463,8 @@ mod tests {
     #[test]
     fn home_and_resume_in_one_poll_still_end_the_stream() {
         for events in [
+            RESUME,
+            LIBRARY_APPLET | RESUME,
             BACKGROUND,
             BACKGROUND | RESUME,
             LIBRARY_APPLET | BACKGROUND | RESUME,
@@ -473,6 +472,15 @@ mod tests {
             assert_eq!(decide(events), Action::Disconnect);
             assert_eq!(decide(events | KEEP_STREAM), Action::Continue);
         }
+    }
+
+    #[test]
+    fn exit_during_quit_preserves_intent_but_sleep_and_failed_retirement_never_quit() {
+        assert!(quit_on_exit(true, false, true));
+        assert!(!quit_on_exit(true, false, false));
+        assert!(!quit_on_exit(false, false, true));
+        assert!(!quit_on_exit(true, true, true));
+        assert!(!quit_on_exit(true, true, false));
     }
 
     #[test]

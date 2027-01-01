@@ -603,7 +603,9 @@ fn menu_page_previews() {
     let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") else {
         return;
     };
-    let mut r = Rig::new(Settings::default());
+    let mut settings = Settings::default();
+    settings.stream.pointer_mode = artemis_settings::PointerMode::Multitouch;
+    let mut r = Rig::new(settings);
     r.open();
     let mut layer = Layer::default();
     for (name, tab, page) in [
@@ -805,9 +807,10 @@ fn vsync_menu_previews() {
             } else {
                 Page::Options
             });
-            // Restore the original value and preview the repeatable skip action.
+            // Restore the original value and preview the repeatable skip action when enabled.
             r.activate(Action::DisplayClock);
             r.activate(Action::DisplayClock);
+            #[cfg(feature = "switch-renderer-restart")]
             r.focus(Action::SkipNextFrame);
             for mode in [Mode::Handheld, Mode::Docked] {
                 let mut layer = Layer::default();

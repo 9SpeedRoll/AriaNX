@@ -20,12 +20,13 @@ extern "C" {
     fn artemis_use_graphics();
     fn artemis_release_window() -> bool;
     pub(crate) fn artemis_console_ready() -> bool;
+    fn artemis_stream_tick() -> bool;
+    fn artemis_begin_shutdown();
     fn artemis_poll_input() -> u64;
     fn artemis_poll_browser(cancel_touch: *mut bool) -> u64;
     fn artemis_settings_held() -> u64;
     fn artemis_browser_network(ip: *mut u8, mask: *mut u8, gateway: *mut u8, uuid: *mut u8)
         -> bool;
-    fn artemis_open_web(url: *const c_char) -> bool;
     fn artemis_host_keyboard(
         title: *const c_char,
         initial: *const c_char,
@@ -42,6 +43,8 @@ pub(crate) struct Window(pub(crate) Option<Display>, Hold);
 
 /// Held directions, limited by the page last shown.
 struct Hold {
+    generation: u64,
+    resumed: bool,
     repeat: Repeat,
     room: Room,
     clock: std::time::Instant,
@@ -50,6 +53,8 @@ struct Hold {
 impl Default for Hold {
     fn default() -> Self {
         Self {
+            generation: crate::app_lifecycle::generation(),
+            resumed: false,
             repeat: Repeat::default(),
             room: Room::default(),
             clock: std::time::Instant::now(),
@@ -171,6 +176,10 @@ impl Window {
         action
     }
 
+    pub(crate) fn resumed(&self) -> bool {
+        self.1.resumed
+    }
+
     pub(crate) fn poll(&mut self) -> u64 {
         if self.0.is_some() {
             std::thread::sleep(std::time::Duration::from_millis(8));
@@ -181,8 +190,18 @@ impl Window {
         // SAFETY: same thread, reading the snapshot taken by the poll above.
         let held = unsafe { artemis_settings_held() };
         let now = self.1.clock.elapsed().as_millis() as u64;
-        let keys = self.1.repeat.poll(down, held, self.1.room, now);
-        if interrupted || keys != 0 {
+        let generation = crate::app_lifecycle::generation();
+        self.1.resumed = self.1.generation != generation && down != u64::MAX;
+        self.1.generation = generation;
+        if interrupted || self.1.resumed {
+            self.1.repeat = Repeat::default();
+        }
+        let keys = if self.1.resumed {
+            0
+        } else {
+            self.1.repeat.poll(down, held, self.1.room, now)
+        };
+        if interrupted || self.1.resumed || keys != 0 {
             if let Some(display) = &mut self.0 {
                 display.cancel_touch();
             }
@@ -267,7 +286,9 @@ pub(crate) fn read_network() -> Option<Network> {
 pub(crate) fn update_network(ui: &mut Console) -> bool {
     #[cfg(feature = "switch-media")]
     if !STREAM_NETWORK.browser_ready() {
-        return apply_network(ui, None);
+        // A still-running NIFM probe is not evidence of link loss.
+        // Keep the last sample until a fresh read is available.
+        return ui.network_available();
     }
     apply_network(ui, read_network())
 }
@@ -278,12 +299,21 @@ pub extern "C" fn artemis_finish_network() -> bool {
     #[cfg(feature = "switch-media")]
     {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        crate::connection::DEVICES
-            .try_lock()
-            .is_ok_and(|mut slot| slot.as_mut().is_none_or(|worker| worker.finish(deadline)))
-            && STREAM_NETWORK.finish(deadline)
+        #[cfg(feature = "switch-private-tests")]
+        if !crate::combinations::live::finish_checks(deadline) {
+            return false;
+        }
+        if !(crate::nbx::finish_monitors(deadline)
+            && crate::connection::DEVICES
+                .try_lock()
+                .is_ok_and(|mut slot| slot.as_mut().is_none_or(|worker| worker.finish(deadline)))
+            && STREAM_NETWORK.finish(deadline))
+        {
+            return false;
+        }
     }
-    #[cfg(not(feature = "switch-media"))]
+    // Late lookups may use transport until all client workers are gone.
+    artemis_transport::shutdown_switch_transport();
     true
 }
 
@@ -332,7 +362,6 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
     let mut menu = About::new(&catalog, version());
     let mut page = menu.display();
     let mut redraw = true;
-    let mut message = "";
     loop {
         if redraw || window.0.as_ref().is_some_and(Display::needs_resize) {
             page = menu.display();
@@ -340,9 +369,6 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             let profile = &ui.library_mut().settings.stream;
             page.footer_swaps = [profile.swap_ui_ab, profile.swap_ui_xy];
             page.footer_status = true;
-            if !message.is_empty() {
-                page.footer = message.to_owned();
-            }
             if !window.show(&page) {
                 if !unsafe { artemis_console_ready() } {
                     return Ok(false);
@@ -364,6 +390,10 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
         if keys == u64::MAX {
             return Ok(false);
         }
+        if window.resumed() {
+            redraw = true;
+            continue;
+        }
         let action = if keys == 0 {
             let Some(action) = window.touch(&mut page, None) else {
                 continue;
@@ -373,6 +403,7 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             let keys = ui.buttons(keys);
             use artemis_host_ui::keys::{L, R};
             if matches!(keys, L | R) {
+                ui.prepare_destination();
                 if let Some(range) = ui.browser().switch_settings_tabs() {
                     return ui.touch(artemis_display::Action::Tab(if keys == L {
                         ui.browser()
@@ -389,16 +420,10 @@ pub(crate) fn about(ui: &mut Console, window: &mut Window) -> Result<bool> {
             page.stop_scroll()
                 .unwrap_or(artemis_display::Action::Buttons(keys))
         };
-        message = "";
         match menu.input(action) {
             Some(Effect::Back) => return Ok(true),
-            Some(Effect::Web(url)) => {
-                let url = CString::new(url)?;
-                // SAFETY: About supplies a fixed project URL. The applet borrows it synchronously.
-                if !unsafe { artemis_open_web(url.as_ptr()) } {
-                    message = "Browser unavailable. Scan the QR code on another device.";
-                }
-            }
+            // Selection already updates the QR and URL. Never launch a web applet.
+            Some(Effect::Web(_)) => (),
             None => (),
         }
         redraw = true;
@@ -442,6 +467,10 @@ pub(crate) fn benchmarks(ui: &mut Console, window: &mut Window) -> Result<bool> 
         let keys = window.poll();
         if keys == u64::MAX {
             return Ok(false);
+        }
+        if window.resumed() {
+            // Drop any pending delete/share confirmation in this subpage.
+            return Ok(true);
         }
         let action = if keys == 0 {
             let before = page.scroll_position();
@@ -494,6 +523,9 @@ fn perform(
     match action {
         Action::Keyboard { title, initial } => {
             let text = keyboard(&title, &initial);
+            if crate::app_lifecycle::wake_pending() {
+                return Ok(true);
+            }
             update_network(ui);
             ui.text(text.as_deref())?;
         }
@@ -520,14 +552,8 @@ fn perform(
         }
         #[cfg(not(all(feature = "switch-media", feature = "switch-private-tests")))]
         Action::CombinationTest(_) => return Err("Combination Test is unavailable".into()),
-        Action::Web(url) => {
-            if let Err(message) = artemis_host_ui::WebConfig::open(&url, |address| {
-                // SAFETY: the applet borrows this C string synchronously.
-                unsafe { artemis_open_web(address.as_ptr()) }
-            }) {
-                ui.error(message);
-            }
-        }
+        // Host settings already show the QR code and address.
+        Action::Web(_) => (),
         #[cfg(feature = "switch-media")]
         Action::Launch {
             host,
@@ -584,6 +610,7 @@ fn perform(
                 #[cfg(feature = "switch-display-sweep")]
                 Ok(End::NextBank(_)) => Err("Unexpected extra test bank".into()),
                 Ok(End::Exit) => Ok(false),
+                _ if crate::app_lifecycle::wake_pending() => Ok(true),
                 Ok(End::Quit) => ui.quit_after_stream(id, uuid).map(|_| true),
                 #[cfg(feature = "switch-private-tests")]
                 Ok(End::Measured) => ui.refresh().map(|_| true),
@@ -679,8 +706,7 @@ pub unsafe extern "C" fn artemis_main(argc: i32, argv: *const *const c_char) -> 
         }
     }
     let status = run(&packed);
-    // Late OS lookups must release their sockets before libnx socketExit.
-    artemis_transport::shutdown_switch_transport();
+    crate::app_lifecycle::artemis_lifecycle_notify(crate::app_lifecycle::EXIT);
     status
 }
 
@@ -731,9 +757,31 @@ fn run(args: &[u8]) -> i32 {
     }
     let mut window = Window::open();
     let mut network_tick = std::time::Instant::now();
+    #[cfg(feature = "switch-media")]
+    let mut wake_probe_due = false;
     let mut page = ui.page();
     let mut redraw = true;
     loop {
+        // Drain events before accepting a completed shortcut, pairing or
+        // quit. A nested poll can already have consumed the native batch.
+        // SAFETY: called only on the applet thread, with libnx initialized.
+        if !unsafe { artemis_stream_tick() } {
+            break;
+        }
+        if crate::app_lifecycle::take_wake() {
+            ui.on_wake();
+            #[cfg(feature = "switch-media")]
+            if ui.reconnecting() {
+                crate::lifecycle::network::interrupt();
+                wake_probe_due = true;
+            } else {
+                debug.network(update_network(&mut ui));
+            }
+            #[cfg(not(feature = "switch-media"))]
+            debug.network(update_network(&mut ui));
+            network_tick = std::time::Instant::now();
+            redraw = true;
+        }
         if network_tick.elapsed() >= std::time::Duration::from_secs(2) {
             if logging.as_ref().is_some_and(Logging::take_write_error) {
                 debug.push(Event::LogWriteFailed);
@@ -741,7 +789,16 @@ fn run(args: &[u8]) -> i32 {
                 redraw = true;
             }
             network_tick = std::time::Instant::now();
-            redraw |= debug.network(update_network(&mut ui));
+            #[cfg(feature = "switch-media")]
+            if ui.reconnecting() {
+                wake_probe_due = true;
+            } else {
+                redraw |= debug.network(update_network(&mut ui));
+            }
+            #[cfg(not(feature = "switch-media"))]
+            {
+                redraw |= debug.network(update_network(&mut ui));
+            }
             #[cfg(feature = "switch-remote")]
             if let Some(log) = &logging {
                 log.netbird_pump(ui.library_mut());
@@ -759,6 +816,22 @@ fn run(args: &[u8]) -> i32 {
                 Err(e) => {
                     debug.push(Event::ActionFailed);
                     ui.error(&e.to_string());
+                    redraw = true;
+                }
+            }
+        }
+        #[cfg(feature = "switch-media")]
+        if ui.reconnecting() {
+            match STREAM_NETWORK.wake_probe(std::mem::take(&mut wake_probe_due), || {
+                (read_network(), crate::stream_probe::peers())
+            }) {
+                Ok(Some((sample, _))) => {
+                    redraw |= debug.network(apply_network(&mut ui, sample));
+                }
+                Ok(None) => (),
+                Err(_) => {
+                    ui.input(B).ok();
+                    ui.error("Network check unavailable. Choose Connect to retry.");
                     redraw = true;
                 }
             }
@@ -803,22 +876,27 @@ fn run(args: &[u8]) -> i32 {
         if keys == u64::MAX {
             break;
         }
+        if crate::app_lifecycle::wake_pending() || window.resumed() {
+            continue;
+        }
         let keys = ui.buttons(keys);
         use artemis_host_ui::keys::{A, L, R, X, Y, ZL};
         // Let Back signal the PIN worker before another synchronous network query.
         // The periodic network check still invalidates obsolete routes.
         let cancel_pin = keys & B != 0 && ui.pairing().is_some();
-        if !cancel_pin && keys & (A | B | L | R | X | Y | ZL | PLUS) != 0 {
+        if !ui.reconnecting() && !cancel_pin && keys & (A | B | L | R | X | Y | ZL | PLUS) != 0 {
             update_network(&mut ui);
         }
         let input = if keys == 0 {
             let Some(action) = window.touch(&mut page, Some(&mut debug)) else {
                 continue;
             };
-            if !matches!(
-                action,
-                artemis_display::Action::Focus(_) | artemis_display::Action::ScrollTabs(_)
-            ) {
+            if !ui.reconnecting()
+                && !matches!(
+                    action,
+                    artemis_display::Action::Focus(_) | artemis_display::Action::ScrollTabs(_)
+                )
+            {
                 update_network(&mut ui);
             }
             ui.touch(action)
@@ -850,6 +928,9 @@ fn run(args: &[u8]) -> i32 {
         }
         redraw = true;
     }
+    // SAFETY: only the applet thread starts final shutdown. This covers
+    // user exits as well as OS exits and remains armed across Rust drops.
+    unsafe { artemis_begin_shutdown() };
     ui.stop_worker();
     record_pairing(&mut ui, logging.as_ref());
     0

@@ -83,6 +83,7 @@ pub enum Action {
     MouseSpeed,
     MouseWheelSpeed,
     Pointer,
+    PinchToZoom,
     TrackpadGaming,
     SwapDirectButtons,
     LowLatency,
@@ -151,6 +152,7 @@ pub enum Action {
     DisplayClock,
     #[cfg(feature = "switch-renderer-restart")]
     RestartRenderer,
+    #[cfg(feature = "switch-renderer-restart")]
     SkipNextFrame,
     InPlace,
     Debug,
@@ -202,6 +204,7 @@ pub enum Effect {
 #[derive(Clone, Copy, Default)]
 pub struct Capabilities {
     pub can_quit: bool,
+    pub local_zoom: bool,
     pub switch_system_buttons: bool,
     pub upscaling: bool,
     pub benchmark_export: bool,
@@ -216,6 +219,7 @@ pub struct Live {
     pub rotation: Rotation,
     pub guide_buttons: Vec<i32>,
     pub mouse_buttons: Vec<i32>,
+    pub pinch_to_zoom: bool,
     pub guide_system: i32,
     pub mouse_hold: i32,
     pub logs: bool,
@@ -492,6 +496,7 @@ pub struct Overlay {
     pub frame_recovery: bool,
     pub renderer_request: Option<(Action, std::time::Instant)>,
     pub clock_available: bool,
+    clock_overridden: bool,
     pub clock_phase_us: Option<u64>,
     pub clock_status: (bool, u64, u64, u64),
     /// Experimental session toggle and cumulative GPU submissions on this renderer.
@@ -570,6 +575,7 @@ impl Overlay {
                 rotation: Rotation::default(),
                 guide_buttons: g.guide_key_buttons.clone(),
                 mouse_buttons: g.mouse_input_buttons.clone(),
+                pinch_to_zoom: g.pinch_to_zoom,
                 guide_system: g.guide_system_button,
                 mouse_hold: g.mouse_input_hold_time.clamp(0, 5),
                 logs: g.show_developer_options && g.write_log,
@@ -587,6 +593,7 @@ impl Overlay {
             },
             performance: g.show_performance_tab,
             clock_available: false,
+            clock_overridden: false,
             clock_phase_us: None,
             clock_status: Default::default(),
             in_place: None,
@@ -639,8 +646,9 @@ impl Overlay {
     pub fn live(&self) -> &Live {
         &self.live
     }
-    /// Show the VSync row with the saved choice, before the first frame.
+    /// Initialize the stream once. An explicit choice follows it across preset changes.
     pub fn offer_display_clock(&mut self, enabled: bool) {
+        self.clock_overridden = enabled != self.live.profile.pacing_preset().vsync_default();
         self.live.display_clock = Some(enabled);
         self.clock_available = true;
     }
@@ -978,6 +986,7 @@ impl Overlay {
                 self.renderer_request = Some((a, std::time::Instant::now()));
                 return self.close(Effect::Dismiss);
             }
+            #[cfg(feature = "switch-renderer-restart")]
             SkipNextFrame => {
                 // Never queue a backlog when video stalls.
                 self.renderer_request

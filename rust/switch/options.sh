@@ -8,7 +8,7 @@ check_private_usb_version() {
     # Shared pid.codes IDs are non-unique. Never distribute devices using them.
     # In-house builds must opt in again for each version. NCM stays local.
     local version=$1
-    if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+\.test\.[0-9]+$ ]]; then
+    if [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta)\.[0-9]+\.test\.[0-9]+$ ]]; then
         return 0
     fi
     if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 &&
@@ -23,12 +23,19 @@ check_private_usb_version() {
         echo "Private Aria Link build only ($version). USB 1209:0002 is a shared test ID." >&2
         return 0
     fi
-    echo "USB test IDs require a local test version or explicit private bulk opt-in matching rust/VERSION (ARTEMIS_SWITCH_USB_PRIVATE_VERSION for releases and numbered betas, ARTEMIS_SWITCH_USB_PRIVATE_ALPHA for alphas)" >&2
+    echo "USB test IDs require a local numbered alpha or beta test version, or explicit private bulk opt-in matching rust/VERSION (ARTEMIS_SWITCH_USB_PRIVATE_VERSION for releases and numbered betas, ARTEMIS_SWITCH_USB_PRIVATE_ALPHA for alphas)" >&2
     return 1
+}
+
+# Never let an interactive shell's iteration settings leak into a package.
+package_options() {
+    export ARTEMIS_SWITCH_ITERATE=0 CARGO_PROFILE_RELEASE_OPT_LEVEL=3
+    switch_options 1 "$@"
 }
 
 switch_options() {
     local media_default=$1 flag
+    archive_profile=release
     shift
     if (( $# == 1 )) && [[ $1 == --probe ]]; then
         # A toolchain probe must never fetch media or VPN dependencies.
@@ -43,6 +50,11 @@ switch_options() {
         return 2
     fi
     lib=artemis_client
+    case ${ARTEMIS_SWITCH_ITERATE:-0} in
+        0) ;;
+        1) archive_profile=iterate ;;
+        *) echo "ARTEMIS_SWITCH_ITERATE must be 0 or 1" >&2; return 2 ;;
+    esac
     export ARTEMIS_SWITCH_TLS=${ARTEMIS_SWITCH_TLS-1}
     export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA-$media_default}
     # Resolve once for native VI wrappers and the Rust archive. The in-place

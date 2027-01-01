@@ -385,6 +385,10 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
             "Loading applications...",
             "Testing address...",
             "Waiting for remote access...",
+            "Waiting for Wi-Fi...",
+            "Waiting for VPN...",
+            "Waiting for Aria Link...",
+            "Host unavailable. Retrying...",
         ] {
             let mut page = b.display(model, &format!("{task}    B  Cancel"));
             host(&c, &b, model, &mut page);
@@ -396,6 +400,47 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
             );
             assert_eq!(page.hit_test(60, 668), Some(artemis_display::Action::Back));
         }
+        let mut page = b.display(model, "Host unavailable.    Y  Retry    B  Cancel");
+        host(&c, &b, model, &mut page);
+        assert!(!page.footer_status, "both keys draw as glyphs");
+        assert_eq!(
+            page.footer,
+            format!(
+                "B  {}       Y  {}       {}",
+                c.frontend("Cancel"),
+                c.frontend("Retry"),
+                c.frontend("Host unavailable.")
+            ),
+            "{code}"
+        );
+        let mut page = b.display(model, "Connecting to My PC...    B  Cancel");
+        host(&c, &b, model, &mut page);
+        assert_eq!(
+            page.footer,
+            format!(
+                "B  {}       {}",
+                c.frontend("Cancel"),
+                c.frontend("Connecting to {host}...")
+                    .replace("{host}", "My PC")
+            ),
+            "{code}"
+        );
+        assert!(page.footer.contains("My PC"), "{code}: {}", page.footer);
+        if c.code() != "en-US" {
+            assert!(
+                !page.footer.contains("Connecting to "),
+                "{code}: {}",
+                page.footer
+            );
+        }
+        let mut page = b.display(model, "Another app is running. Press - to quit it first.");
+        host(&c, &b, model, &mut page);
+        assert!(page.footer.contains('\u{e0f0}'), "{code}: {}", page.footer);
+        assert!(!page.footer.contains(" - "), "{code}: {}", page.footer);
+        assert!(
+            status(&c, "Another app is running. Press - to quit it first.").contains(" - "),
+            "{code}"
+        );
     }
     for message in ["Loading applications...", "server: A  Name    B  Cancel"] {
         let mut page = b.display(model, message);

@@ -5,6 +5,7 @@ use std::{cell::Cell, collections::VecDeque};
 #[derive(Default)]
 struct Screen {
     events: VecDeque<Action>,
+    wake: bool,
     answers: VecDeque<Reply<String>>,
     frames: Vec<String>,
     themes: Vec<artemis_settings::Theme>,
@@ -44,6 +45,9 @@ impl Surface for Screen {
             thread::sleep(Duration::from_millis(1));
             return None;
         }
+        if std::mem::take(&mut self.wake) {
+            crate::app_lifecycle::artemis_lifecycle_notify(crate::app_lifecycle::BACKGROUND);
+        }
         Some(self.events.pop_front().expect("unexpected input request"))
     }
 }
@@ -60,12 +64,35 @@ impl Applets for Screen {
 }
 
 #[test]
+fn wake_during_sign_in_neither_cancels_nor_grants_consent() {
+    let t = Test::new("ts-wake");
+    for stale in [Action::Back, Action::Activate(0)] {
+        let mut screen = Screen::new([stale, Action::Back]);
+        screen.wake = true;
+        let mut p = page(&t.lib, "Sign in", &["Show private QR code"]);
+        assert_eq!(input(&t.lib, &mut screen, &mut p), Ok(None));
+        assert_eq!(input(&t.lib, &mut screen, &mut p), Err(Stop::Back));
+        assert!(crate::app_lifecycle::take_wake());
+    }
+}
+
+fn select_mesh(menu: &mut Preferences, lib: &Library) {
+    let tab = artemis_ui::Page::visible(
+        lib.mesh.capabilities(),
+        lib.settings.global.show_developer_options,
+    )
+    .position(|page| page == artemis_ui::Page::Mesh)
+    .expect("Tailscale supplies a Mesh tab");
+    menu.menu_mut().select_tab(tab);
+}
+
+#[test]
 fn settings_save_opens_local_choices_before_any_connection() {
     let mut t = Test::new("ts-connect-menu");
     t.lib.settings.global.theme = artemis_settings::Theme::BorealisGrey;
     t.lib.settings.global.remote_access_provider = 4;
     let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
-    menu.menu_mut().select_tab(2);
+    select_mesh(&mut menu, &t.lib);
     let connect = menu
         .display()
         .rows
@@ -237,25 +264,19 @@ impl Challenge for Pending {
 }
 
 #[test]
-fn approval_needs_separate_consent_for_browser_and_qr() {
+fn approval_only_displays_a_private_qr_after_consent() {
     let t = Test::new("ts-approval");
-    for (events, opens, scan) in [
-        (vec![Action::Focus(1), Action::Buttons(5)], 0, false),
-        (vec![Action::Activate(1)], 1, false),
-        (vec![Action::Activate(2)], 0, true),
+    for (events, scan) in [
+        (vec![Action::Focus(1), Action::Buttons(5)], false),
+        (vec![Action::Activate(1)], true),
     ] {
         let mut screen = Screen::new(events.into_iter().chain([Action::Back]));
-        let mut count = 0;
         assert_eq!(
-            approve(&t.lib, &mut screen, &Pending::default(), false, |url| {
-                assert!(url.ends_with("/private-fixture/0"));
-                count += 1;
-                false
-            }),
+            approve(&t.lib, &mut screen, &Pending::default(), false),
             Err(Stop::Back)
         );
-        assert_eq!(count, opens);
-        assert_eq!(screen.frames.iter().any(|s| s.contains(SCAN)), scan);
+        assert_eq!(screen.codes.contains(&true), scan);
+        assert!(screen.frames.iter().all(|s| !s.contains("browser")));
     }
 }
 
@@ -268,7 +289,7 @@ fn new_challenge_discards_consent_from_previous_frame() {
         ..Default::default()
     };
     assert_eq!(
-        approve(&t.lib, &mut screen, &pending, false, |_| unreachable!()),
+        approve(&t.lib, &mut screen, &pending, false),
         Err(Stop::Back)
     );
     assert!(screen.frames.last().unwrap().contains("> Cancel"));
@@ -278,22 +299,13 @@ fn new_challenge_discards_consent_from_previous_frame() {
 fn swapped_buttons_and_console_fallback_still_require_consent() {
     let mut t = Test::new("ts-swap");
     t.lib.settings.stream.swap_ui_ab = true;
-    let mut screen = Screen::new([
-        Action::Focus(1),
-        Action::Buttons(2),
-        Action::Activate(2),
-        Action::Buttons(1),
-    ]);
+    let mut screen = Screen::new([Action::Focus(1), Action::Buttons(2), Action::Buttons(1)]);
     screen.console = true;
-    let mut opened = 0;
     assert_eq!(
-        approve(&t.lib, &mut screen, &Pending::default(), false, |_| {
-            opened += 1;
-            true
-        }),
+        approve(&t.lib, &mut screen, &Pending::default(), false),
         Err(Stop::Back)
     );
-    assert_eq!(opened, 1);
+    assert!(screen.codes.contains(&true));
     assert!(screen.events.is_empty());
 }
 
@@ -301,7 +313,7 @@ fn swapped_buttons_and_console_fallback_still_require_consent() {
 fn mesh_qr_shortcut_saves_before_storage_prompt_and_can_cancel() {
     let mut t = Test::new("ts-qr-setup");
     let mut menu = Preferences::settings_with(&t.lib, t.lib.mesh.capabilities(), "en-US").unwrap();
-    menu.menu_mut().select_tab(2);
+    select_mesh(&mut menu, &t.lib);
     let setup = menu
         .display()
         .rows
@@ -347,7 +359,7 @@ fn qr_shortcut_only_shows_first_challenge() {
         ..Default::default()
     };
     assert_eq!(
-        approve(&t.lib, &mut screen, &pending, true, |_| unreachable!()),
+        approve(&t.lib, &mut screen, &pending, true),
         Err(Stop::Back)
     );
     assert_eq!(screen.codes, [false, true, false]);

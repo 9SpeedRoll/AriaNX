@@ -35,6 +35,7 @@ pub(crate) fn aria_link(ui: &mut Console, window: &mut Window) -> Result<bool> {
         usb_probe::Next::Stop => Ok(true),
         usb_probe::Next::Exit => Ok(false),
         usb_probe::Next::Connect => {
+            ui.prepare_destination();
             ui.add_usb()?;
             Ok(true)
         }
@@ -90,6 +91,9 @@ pub(crate) fn run(
     )? {
         return Ok(false);
     }
+    if sidebar.destination.is_some() {
+        ui.prepare_destination();
+    }
     match sidebar.destination {
         Some(Destination::Browser(index)) => {
             crate::switch::update_network(ui);
@@ -122,6 +126,20 @@ trait Surface: Applets {
         0
     }
     fn next(&mut self, page: &mut Page) -> Option<Action>;
+
+    /// Keep long-running USB and sign-in pages open across a wake. A real
+    /// Back on a later poll still cancels, and OS exit always wins.
+    fn next_continuing(&mut self, page: &mut Page) -> Option<Action> {
+        let before = crate::app_lifecycle::generation();
+        let event = self.next(page);
+        if before != crate::app_lifecycle::generation()
+            && !matches!(event, Some(Action::Buttons(u64::MAX)))
+        {
+            None
+        } else {
+            event
+        }
+    }
 }
 
 #[cfg(target_os = "horizon")]
@@ -165,6 +183,7 @@ impl Surface for Window {
     }
     fn next(&mut self, page: &mut Page) -> Option<Action> {
         match self.poll() {
+            _ if self.resumed() => Some(Action::Back),
             0 => self.touch(page, None),
             keys => Some(Action::Buttons(keys)),
         }
@@ -174,10 +193,13 @@ impl Surface for Window {
 #[cfg(target_os = "horizon")]
 impl Applets for Window {
     fn keyboard(&mut self, request: &KeyboardRequest) -> Result<Reply<String>> {
-        Native.keyboard(request)
+        let before = crate::app_lifecycle::generation();
+        let reply = Native.keyboard(request)?;
+        Ok(after_applet(before, reply))
     }
     fn capture(&mut self) -> Result<Reply<u64>> {
-        Native.capture()
+        let before = crate::app_lifecycle::generation();
+        Ok(after_applet(before, Native.capture()?))
     }
     fn capture_prompt_themed(
         &mut self,
@@ -195,6 +217,14 @@ impl Applets for Window {
     }
 }
 
+fn after_applet<T>(before: u64, reply: Reply<T>) -> Reply<T> {
+    if crate::app_lifecycle::generation() != before && !matches!(reply, Reply::Exit) {
+        Reply::Cancelled
+    } else {
+        reply
+    }
+}
+
 // Use one four-second deadline so drawing each tick doesn't extend capture.
 // A/B and Plus are valid bindings here. Exit always interrupts the capture.
 fn countdown(
@@ -204,6 +234,7 @@ fn countdown(
     mut elapsed: impl FnMut() -> Duration,
     mut read: impl FnMut(u32) -> u64,
 ) -> Reply<u64> {
+    let before = crate::app_lifecycle::generation();
     let mut mask = 0;
     for second in 0..4 {
         let deadline = Duration::from_secs(second + 1);
@@ -229,10 +260,13 @@ fn countdown(
             if keys == u64::MAX {
                 return Reply::Exit;
             }
+            if crate::app_lifecycle::generation() != before {
+                return Reply::Cancelled;
+            }
             mask |= keys & 0xffff;
         }
     }
-    Reply::Submitted(mask)
+    after_applet(before, Reply::Submitted(mask))
 }
 
 #[cfg(test)]
@@ -297,6 +331,7 @@ fn drive_with_sidebar<S: Surface>(
     let clock = std::time::Instant::now();
     #[cfg(all(target_os = "horizon", feature = "switch-media"))]
     let nx = crate::nbx::Availability::watch();
+    let mut generation = crate::app_lifecycle::generation();
     let mut hold = SliderHold::default();
     loop {
         if !screen.show_page(&page) {
@@ -326,6 +361,19 @@ fn drive_with_sidebar<S: Surface>(
                 break Outcome::Stay;
             }
             let edge = screen.next(&mut page);
+            if generation != crate::app_lifecycle::generation()
+                && !matches!(edge, Some(Action::Buttons(u64::MAX)))
+            {
+                generation = crate::app_lifecycle::generation();
+                hold = SliderHold::default();
+                sidebar.destination = None;
+                if menu.menu.confirming() {
+                    menu.touch_with(Action::Back, library, &home, screen)?;
+                }
+                // Preserve the editor and its draft. Do not replay the
+                // pre-suspend slider, captured button or confirmation.
+                break Outcome::Stay;
+            }
             let slider = page.tab_focus.is_none()
                 && page.confirmation.is_none()
                 && page.scroll_position().is_none()

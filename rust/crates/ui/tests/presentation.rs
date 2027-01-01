@@ -328,6 +328,7 @@ fn global_navigation_keyboard_modal_and_save() {
     m.select_tab(0);
     h.focus(&mut m, Fps);
     h.stay(&mut m, [Right]);
+    m.select_tab(2);
     h.focus(&mut m, CustomResolution);
     h.stay(&mut m, [Accept, Down]);
     assert_eq!(m.focused_field(), Some(CustomWidth));
@@ -338,7 +339,7 @@ fn global_navigation_keyboard_modal_and_save() {
     assert_eq!(req.limit, 4);
     h.stay(&mut m, [Down, Save]);
     assert!(m.waiting());
-    h.stay(&mut m, [Text("1280".into()), Command::pad(1 << 7)]);
+    h.stay(&mut m, [Text("1280".into()), Command::pad(1 << 6)]);
     assert_eq!(m.focused_field(), Some(HostOs));
     h.stay(&mut m, [Down, Accept]);
     h.focus(&mut m, OverlayButtons);
@@ -684,6 +685,7 @@ fn a_pc_types_the_bitrate_instead_of_stepping() {
 
     // The size hints are written from the limits, so they follow them.
     let mut m = Menu::settings(&h.s, caps, "").unwrap();
+    m.select_tab(2);
     h.focus(&mut m, CustomResolution);
     h.stay(&mut m, [Accept]);
     for (field, range) in [(CustomWidth, "640 - 7680"), (CustomHeight, "360 - 4320")] {
@@ -780,7 +782,7 @@ fn performance_scenarios_are_global_and_follow_mesh_availability() {
     let mut h = Harness::new("scenarios");
     h.s.stream.bitrate_kbps = 7700;
     let mut m = h.settings();
-    m.select_tab(2);
+    m.select_tab(0);
     assert_eq!(m.focused_field(), Some(PerformanceProfile));
     h.stay(&mut m, [Accept]);
     assert_eq!(m.view().rows.len(), 6);
@@ -833,13 +835,15 @@ fn performance_scenarios_are_global_and_follow_mesh_availability() {
         );
         h.s = s;
         m = h.settings();
-        m.select_tab(2);
+        m.select_tab(0);
         assert!(m.set_external_nx(true));
         assert_eq!(m.view().rows[0].value, name);
     }
     assert_eq!(h.p, profiles);
+    m.select_tab(2);
     h.focus(&mut m, JitterBuffer);
     h.stay(&mut m, [Accept]);
+    m.select_tab(0);
     assert_eq!(m.view().rows[0].value, "Custom");
 }
 
@@ -848,9 +852,8 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     let mut h = Harness::new("fps-settings");
     h.s.global.debug_stats_corner = 3;
     let mut m = h.settings();
-    m.select_tab(2);
-    h.stay(&mut m, [Down]);
-    assert_eq!(m.focused_field(), Some(ShowFps));
+    m.select_tab(0);
+    h.focus(&mut m, ShowFps);
     h.stay(&mut m, [Accept, Down]);
     assert_eq!(m.focused_field(), Some(FpsPosition));
     assert_eq!(m.view().rows[m.focused_row()].value, "Bottom right");
@@ -861,7 +864,7 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     assert!(!h.s.show_fps);
 
     let mut m = h.settings();
-    m.select_tab(2);
+    m.select_tab(0);
     h.focus(&mut m, ShowFps);
     h.stay(&mut m, [Accept, Down, Right, Right]);
     assert!(matches!(h.send(&mut m, Save), Signal::Saved(_)));
@@ -871,7 +874,7 @@ fn performance_hud_uses_the_same_display_file_as_the_stream_overlay() {
     assert!(saved.global.show_performance_tab);
 
     let mut m = h.settings();
-    m.select_tab(2);
+    m.select_tab(0);
     h.focus(&mut m, ShowFps);
     h.stay(&mut m, [Accept, Down]);
     assert_eq!(m.focused_field(), Some(ShowPerformance));
@@ -892,7 +895,11 @@ fn developer_visibility_is_saved_and_skipped_by_both_tab_navigation_paths() {
         m.select_tab(4);
         assert_eq!(
             m.focused_field(),
-            Some(if enabled { DebugView } else { Fps })
+            Some(if enabled {
+                DebugView
+            } else {
+                PerformanceProfile
+            })
         );
         m.select_tab(0);
         h.stay(&mut m, [Previous]);
@@ -975,11 +982,7 @@ fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
             let row = &view.rows[view.selected];
             assert_eq!(row.title, "Use triple buffering");
             assert_eq!(row.help, "On by default. Turn off for testing.");
-            let helped = 1 + usize::from(cfg!(feature = "switch-display-clock"));
-            assert_eq!(
-                view.rows.iter().filter(|r| !r.help.is_empty()).count(),
-                helped
-            );
+            assert_eq!(view.rows.iter().filter(|r| !r.help.is_empty()).count(), 1);
             assert_eq!(row.value, if row.toggle.unwrap() { "On" } else { "Off" });
             row.toggle.unwrap()
         };
@@ -1001,33 +1004,6 @@ fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
             assert_eq!(shown(&m), !expected);
             h.send(&mut m, Save);
             assert_eq!(reload(&h), expected);
-        }
-    }
-}
-
-#[cfg(feature = "switch-display-clock")]
-#[test]
-fn vsync_help_states_the_settings_default_in_every_language() {
-    use artemis_locale::{on_off, Catalog, APP_LOCALES};
-    let default = artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING;
-    let mut h = Harness::new("vsync-default");
-    for (locale, _) in &APP_LOCALES[1..] {
-        let catalog = Catalog::new(locale, "").unwrap();
-        // The saved choice changes the value, never the stated default.
-        for saved in [true, false] {
-            h.s.global.app_locale = (*locale).into();
-            h.s.global.vsync_aligned_pacing = saved;
-            let mut m = h.settings();
-            m.select_tab(2);
-            h.focus(&mut m, VsyncAlignedPacing);
-            let view = m.view();
-            let row = &view.rows[view.selected];
-            assert_eq!(row.value, catalog.frontend(on_off(saved)));
-            let help = catalog
-                .frontend("Default: {}. Applies to all profiles.")
-                .replace("{}", catalog.frontend(on_off(default)));
-            assert_eq!(row.help, help);
-            assert!(*locale == "en-US" || !help.starts_with("Default"));
         }
     }
 }

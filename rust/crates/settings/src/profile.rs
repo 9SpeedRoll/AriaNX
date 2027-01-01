@@ -90,6 +90,14 @@ pub enum PacingPreset {
 }
 
 impl PacingPreset {
+    /// Switch simulation replay at 12.5 Mbps favors alignment for Balanced
+    /// (fewer hitches, but older pictures and slower stall recovery). Low
+    /// Latency and Smooth showed younger pictures but more hitches with it.
+    /// Extreme stays immediate by design. These are not scanout measurements.
+    pub fn vsync_default(self) -> bool {
+        matches!(self, Self::Balanced)
+    }
+
     pub const ALL: [Self; 4] = [
         Self::Extreme,
         Self::LowLatency,

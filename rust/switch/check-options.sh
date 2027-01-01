@@ -18,6 +18,7 @@ source ./options.sh
     check_usb deny 0.0.1
     check_usb deny 0.0.1-beta.2
     check_usb deny 2.0.0-alpha.27
+    check_usb deny 2.0.0-beta.3
     ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1
     check_usb allow 0.0.1
     check_usb deny 0.0.2
@@ -36,7 +37,9 @@ source ./options.sh
     ARTEMIS_SWITCH_USB_PRIVATE_VERSION=0.0.1
     check_usb deny 0.0.1
     check_usb deny 2.0.0-alpha.27
+    check_usb deny 2.0.0-beta.3
     check_usb allow 2.0.0-alpha.27.test.1
+    check_usb allow 0.0.1-beta.3.test.1
 )
 
 check() (
@@ -53,6 +56,22 @@ unset ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWIT
 unset ARTEMIS_GPU_OVERLAP ARTEMIS_ADAPTIVE_RESERVE ARTEMIS_QUEUED_PREP ARTEMIS_STREAM_STARTUP
 unset ARTEMIS_PRIVATE_TESTS ARTEMIS_DISPLAY_SWEEP ARTEMIS_ROTATION_TRIAL
 unset ARTEMIS_DISPLAY_CLOCK ARTEMIS_IN_PLACE
+unset ARTEMIS_SWITCH_ITERATE
+(
+    switch_options 1
+    [[ $archive_profile == release ]]
+    ARTEMIS_SWITCH_ITERATE=1 switch_options 1
+    [[ $archive_profile == iterate ]]
+    ARTEMIS_SWITCH_ITERATE=1 switch_options 1 --probe
+    [[ $archive_profile == release ]]
+    export ARTEMIS_SWITCH_ITERATE=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+    package_options
+    [[ $archive_profile == release && $ARTEMIS_SWITCH_ITERATE == 0 ]]
+    [[ $CARGO_PROFILE_RELEASE_OPT_LEVEL == 3 ]]
+    # The nested archive process must inherit the same choice as the linker.
+    bash -eu -c '[[ $ARTEMIS_SWITCH_ITERATE == 0 && $CARGO_PROFILE_RELEASE_OPT_LEVEL == 3 ]]'
+)
+ARTEMIS_SWITCH_ITERATE=invalid check 2 1
 ARTEMIS_DISPLAY_CLOCK=invalid check 2 1
 ARTEMIS_DISPLAY_CLOCK='' check 2 1
 (
@@ -73,8 +92,9 @@ ARTEMIS_DISPLAY_CLOCK='' check 2 1
     switch_options 1 --probe
     [[ $ARTEMIS_DISPLAY_CLOCK == 0 ]]
 )
+renderer_restart_version 2.0.0-alpha.32.test.1
 renderer_restart_version 0.0.1-beta.3.test.1
-for version in 0.0.1-beta.3 2.0.0-beta.2 2.0.0 0.0.1-beta.3.test.0 0.0.1-beta.3.test.1.extra; do
+for version in 0.0.1-beta.3 2.0.0-alpha.32 2.0.0-beta.2 2.0.0 0.0.1-beta.3.test.0 2.0.0-alpha.32.test.0 2.0.0-beta.3.test.0 0.0.1-beta.3.test.1.extra 2.0.0-alpha.32.test.1.extra; do
     if renderer_restart_version "$version"; then exit 1; fi
 done
 unset ARTEMIS_EARLY_POST_FENCE ARTEMIS_FENCE_CHECKS ARTEMIS_RENDER_TRACE

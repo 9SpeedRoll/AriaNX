@@ -492,8 +492,17 @@ impl Connection {
         })
     }
 
-    /// Read after joining the worker when deciding whether to verify and
-    /// quit a host app. RTSP may fail or be interrupted after host acceptance.
+    #[cfg(all(target_os = "horizon", feature = "switch-media"))]
+    pub(crate) fn stop_request(&self) -> impl Fn() + 'static {
+        let cancel = self.cancel.clone();
+        let interrupt = self.interrupt.clone();
+        move || {
+            cancel.cancel();
+            interrupt.interrupt();
+        }
+    }
+
+    /// RTSP may fail or be interrupted after host acceptance.
     pub fn host_accepted(&self) -> bool {
         self.accepted.load(Ordering::Acquire)
     }

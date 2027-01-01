@@ -128,6 +128,29 @@ fn next(rx: &Receiver<Vec<i16>>) -> Vec<i16> {
 }
 
 #[test]
+fn suspend_during_start_or_playback_rejects_late_audio_and_joins_once() {
+    for started in [false, true] {
+        let (audio, ui, rx) = fake(Output::sdl(2), Healthy, None);
+        if started {
+            assert_eq!(audio.init(STEREO, wire(2)), 0);
+            audio.start();
+            audio.play(Some(&[4]));
+            assert_eq!(next(&rx), vec![200; 480]);
+        }
+        ui.request_stop();
+        ui.request_stop();
+        if !started {
+            assert_ne!(audio.init(STEREO, wire(2)), 0);
+        }
+        audio.play(Some(&[9]));
+        audio.stop();
+        audio.cleanup();
+        assert_eq!(ui.status(), AudioStatus::Stopped);
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
 fn lifecycle_and_volume_from_ui() {
     let (audio, ui, rx) = fake(Output::sdl(2), Healthy, None);
     assert_eq!(ui.status(), AudioStatus::Waiting);

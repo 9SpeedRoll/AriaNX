@@ -102,7 +102,7 @@ struct Submitted {
 
 pub struct StreamMenu<T: Transport + Clone + Send + 'static = Desktop> {
     host: Connected<T>,
-    catalog: Option<std::rc::Rc<crate::localized::Catalog>>,
+    catalog: Option<crate::localized::SharedCatalog>,
     model: Overlay,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     spacing_fallback: bool,
@@ -156,6 +156,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             host.info(),
             Capabilities {
                 can_quit: host.info().paired,
+                local_zoom: true,
                 switch_system_buttons: cfg!(target_os = "horizon"),
                 drain_test: cfg!(all(
                     target_os = "horizon",
@@ -246,6 +247,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         scale_mode(&self.live().profile)
     }
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_preset_clock(&mut self) {
+        self.offer_display_clock(self.live().profile.pacing_preset().vsync_default());
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn offer_display_clock(&mut self, enabled: bool) {
         self.model.offer_display_clock(enabled);
     }
@@ -255,13 +261,13 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.frame_recovery = true;
     }
 
-    #[cfg(any(test, target_os = "horizon"))]
+    #[cfg(all(any(test, target_os = "horizon"), feature = "switch-renderer-restart"))]
     pub(crate) fn take_renderer_request(
         &mut self,
         input_lent: bool,
     ) -> Option<artemis_overlay::Action> {
         let (action, requested) = self.model.renderer_request?;
-        let restart = action != Action::SkipNextFrame;
+        let restart = action != artemis_overlay::Action::SkipNextFrame;
         let fresh = requested.elapsed() <= std::time::Duration::from_millis(500);
         // Only a restart closes the menu and waits for gameplay to reclaim HID.
         // Frame actions run with the menu in control and expire on dismissal.
@@ -370,6 +376,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         self.model.caps.can_quit = allowed;
     }
     pub fn set_input_only(&mut self) {
+        self.model.caps.local_zoom = false;
         self.model.caps.drain_test = false;
         self.set_quit_allowed(false);
         self.set_upscaling_supported(false);

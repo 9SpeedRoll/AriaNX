@@ -342,6 +342,32 @@ fn emergency_chord_wins_over_menu_and_obeys_input_only_quit_policy() {
 }
 
 #[test]
+fn quick_pinch_toggle_follows_touchscreen_and_keeps_its_value() {
+    let mut r = Rig::new(Settings::default());
+    r.open();
+    let visible = |r: &Rig| {
+        r.menu
+            .page()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|row| row.label == "Pinch to zoom")
+    };
+    assert!(!visible(&r));
+    r.activate(Action::Pointer);
+    assert!(visible(&r));
+    assert!(!r.menu.live().pinch_to_zoom);
+    r.activate(Action::PinchToZoom);
+    assert!(r.menu.live().pinch_to_zoom);
+    assert!(r.menu.changes().any(|a| a == Action::PinchToZoom));
+    r.activate(Action::Pointer);
+    assert!(!visible(&r));
+    assert!(r.menu.live().pinch_to_zoom);
+    r.activate(Action::PinchToZoom);
+    assert!(r.menu.live().pinch_to_zoom);
+}
+
+#[test]
 fn live_touch_gesture_and_pinch_use_playing_input_view() {
     let mut s = Settings::default();
     s.stream.keyboard_fingers = 2;
@@ -1386,9 +1412,7 @@ fn motion_spacing_requires_explicit_test_opt_in_even_without_vsync() {
                 .set_pacing_preset(artemis_settings::PacingPreset::LowLatency);
             let mut r = Rig::new(s);
             assert!(!r.menu.motion_spacing());
-            r.menu.offer_display_clock(
-                artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
-            );
+            r.menu.offer_display_clock(true);
             assert_eq!(r.menu.live().display_clock, Some(true));
             assert!(!r.menu.motion_spacing());
             r.open();
@@ -1398,9 +1422,10 @@ fn motion_spacing_requires_explicit_test_opt_in_even_without_vsync() {
                 Page::Options
             });
             let rows = r.menu.model.rows();
-            assert!(rows.iter().any(
-                |row| row.action == Action::DisplayClock && row.title == "VSync-aligned pacing"
-            ));
+            assert!(rows.iter().any(|row| {
+                row.action == Action::DisplayClock
+                    && row.title == "VSync-aligned pacing (this stream only)"
+            }));
             assert!(!rows.iter().any(|row| matches!(
                 row.title.as_str(),
                 "Even frame spacing" | "Frame interval smoothing"
@@ -1435,13 +1460,29 @@ fn renderer_restart_is_only_offered_in_test_video_sessions() {
                 .iter()
                 .any(|row| row.title == "Restart renderer")
         };
+        let skip_offered = |r: &Rig| {
+            r.menu
+                .model
+                .rows()
+                .iter()
+                .any(|row| row.title == "Skip one frame")
+        };
         assert!(!offered(&r));
+        assert!(!skip_offered(&r));
+        #[cfg(not(feature = "switch-renderer-restart"))]
+        {
+            r.menu.offer_frame_recovery();
+            assert!(!offered(&r));
+            assert!(!skip_offered(&r));
+        }
         #[cfg(feature = "switch-renderer-restart")]
         {
             r.menu.offer_frame_recovery();
             assert!(offered(&r));
+            assert!(skip_offered(&r));
             r.menu.model.comparison_status = artemis_overlay::ComparisonStatus::DrainSaving;
             assert!(!offered(&r));
+            assert!(!skip_offered(&r));
             r.activate(Action::RestartRenderer);
             assert!(r.menu.take_renderer_request(true).is_none());
         }
@@ -1474,21 +1515,28 @@ fn frame_recovery_preserves_manual_benchmark_and_marks_same_size_reopen() {
         assert!(r.menu.take_renderer_request(true).is_none());
         r.menu.model.show(Page::Quick);
         r.menu.model.select_tab(Page::Performance);
-    }
-    for frame in [12, 13] {
-        let action = Action::SkipNextFrame;
-        let label = "skip";
-        r.activate(action);
-        assert!(r.menu.visible() && r.menu.passive_recording());
-        assert_eq!(r.menu.model.focused(), Some(action));
-        assert_eq!(r.menu.take_renderer_request(false), Some(action));
+        for frame in [12, 13] {
+            let action = Action::SkipNextFrame;
+            let label = "skip";
+            r.activate(action);
+            assert!(r.menu.visible() && r.menu.passive_recording());
+            assert_eq!(r.menu.model.focused(), Some(action));
+            assert_eq!(r.menu.take_renderer_request(false), Some(action));
+            assert_eq!(r.menu.take_renderer_request(true), None);
+            r.menu
+                .capture_intervention(label, frame, frame as u64 * 1000);
+        }
+        r.activate(Action::SkipNextFrame);
+        r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
         assert_eq!(r.menu.take_renderer_request(true), None);
-        r.menu
-            .capture_intervention(label, frame, frame as u64 * 1000);
     }
-    r.activate(Action::SkipNextFrame);
-    r.menu.model.renderer_request.as_mut().unwrap().1 -= Duration::from_secs(1);
-    assert_eq!(r.menu.take_renderer_request(true), None);
+    #[cfg(not(feature = "switch-renderer-restart"))]
+    {
+        for frame in [12, 13] {
+            r.menu
+                .capture_intervention("skip", frame, frame as u64 * 1000);
+        }
+    }
     for frame in 1..=2 {
         r.menu.capture_present(
             [frame, 0, 0, 0, frame * 50000, 0, 0, 0, 0],
@@ -2003,9 +2051,17 @@ fn benchmark_samples_while_hidden_and_exports_both_files() {
     assert_eq!(data["queue_settings"]["auto_display_queue_recovery"], true);
     assert_eq!(data["queue_settings"]["early_image_acquisition"], true);
     assert_eq!(
+        data["queue_settings"]["early_image_acquisition_effective"],
+        true
+    );
+    assert_eq!(
         data["queue_settings"]["startup_images"]["attempts"][0],
         serde_json::json!([0, 2, 9000])
     );
+    assert_eq!(data["queue_settings"]["startup_images"]["requested"], true);
+    assert_eq!(data["queue_settings"]["startup_images"]["effective"], true);
+    assert_eq!(data["queue_settings"]["startup_images"]["attempted"], 1);
+    assert_eq!(data["queue_settings"]["startup_images"]["reason"], "active");
     assert_eq!(data["graphics"][0][14], 1);
     let recovery = &data["gpu_recovery"];
     assert_eq!(recovery["stats"]["reason"], "observing");
@@ -3865,10 +3921,49 @@ fn pan_steps_work_by_touch_and_repeat_while_held() {
     }
 }
 
+#[test]
+fn vsync_follows_pacing_until_overridden_for_this_stream() {
+    use artemis_settings::PacingPreset::*;
+    for (preset, on) in [
+        (Extreme, false),
+        (LowLatency, false),
+        (Balanced, true),
+        (Smooth, false),
+    ] {
+        let mut settings = Settings::default();
+        settings.global.show_performance_tab = true;
+        settings.stream.set_pacing_preset(preset);
+        let mut r = Rig::new(settings);
+        r.menu.offer_preset_clock();
+        assert_eq!(r.menu.live().display_clock, Some(on));
+        r.open();
+        r.menu.model.select_tab(Page::Performance);
+        for expected in [Extreme, LowLatency, Balanced, Smooth] {
+            for _ in 0..4 {
+                if r.menu.live().profile.pacing_preset() == expected {
+                    break;
+                }
+                r.activate(Action::LowLatency);
+            }
+            assert_eq!(r.menu.live().profile.pacing_preset(), expected);
+            assert_eq!(r.menu.align_video(true, false), expected == Balanced);
+        }
+        r.activate(Action::DisplayClock);
+        r.activate(Action::LowLatency);
+        assert_eq!(r.menu.live().profile.pacing_preset(), Extreme);
+        assert!(r.menu.align_video(true, false));
+        r.activate(Action::DisplayClock);
+        assert!(!r.menu.align_video(true, false));
+        r.activate(Action::LowLatency);
+        r.activate(Action::LowLatency);
+        assert!(r.menu.align_video(true, false));
+    }
+}
+
 /// Each pass is one stream: open the saved library, offer the row as play()
 /// does, toggle it in the menu and save as the stream ends.
 #[test]
-fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
+fn vsync_choice_resets_on_reconnect_with_or_without_a_preset() {
     use crate::{hosts::Library, live_settings::LiveSettings};
     for (n, (performance, preset)) in [(true, false), (true, true), (false, false), (false, true)]
         .into_iter()
@@ -3889,19 +3984,17 @@ fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
             library.select_profile(0, Some(&id)).unwrap();
         }
         let profiles = std::fs::read(home.join("profile.json")).ok();
-        // Default On, then Off, a reconnect without changes, then On again.
-        for (before, toggle) in [(true, true), (false, false), (false, true), (true, false)] {
+        for toggle in [true, false, true, false] {
             let mut library = Library::open(&home).unwrap();
             let volume = library.settings.stream.volume;
-            assert_eq!(library.settings.global.vsync_aligned_pacing, before);
             let mut pending = LiveSettings::new(&library, 0).unwrap();
             let key = library.hosts.list()[0].profile_key("");
             let profile = library.settings.effective_profile(&library.profiles, key);
             assert_eq!(profile.id.is_empty(), !preset);
             let mut r = Rig::with_profile(library.settings.clone(), profile);
             assert_eq!(r.menu.live().display_clock, None);
-            r.menu
-                .offer_display_clock(library.settings.global.vsync_aligned_pacing);
+            let before = r.menu.live().profile.pacing_preset().vsync_default();
+            r.menu.offer_preset_clock();
             // Known before any frame runs.
             assert_eq!(r.menu.live().display_clock, Some(before));
             r.menu.clock_status((true, 37, 2, 1));
@@ -3940,7 +4033,8 @@ fn vsync_choice_survives_reconnects_with_or_without_a_preset() {
             pending.record(changes.into_iter(), r.menu.live());
             pending.save(&mut library).unwrap();
             let saved = Library::open(&home).unwrap().settings;
-            assert_eq!(saved.global.vsync_aligned_pacing, before != toggle);
+            let json = std::fs::read_to_string(home.join("settings.json")).unwrap();
+            assert!(!json.contains("rust_vsync_aligned_pacing"));
             assert_eq!(saved.stream.volume == volume, preset);
         }
         assert_eq!(std::fs::read(home.join("profile.json")).ok(), profiles);

@@ -82,6 +82,7 @@ struct QueueSettings {
     motion_spacing_changed: bool,
     auto_display_queue_recovery: bool,
     early_image_acquisition: bool,
+    early_image_acquisition_effective: bool,
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     startup_images: Option<crate::image_rotation::Startup>,
     frames_queue_size: i32,
@@ -602,6 +603,7 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
             motion_spacing_changed: false,
             auto_display_queue_recovery,
             early_image_acquisition,
+            early_image_acquisition_effective: false,
             startup_images: None,
             frames_queue_size: frames,
             jitter_buffer: tuning.jitter_buffer,
@@ -615,9 +617,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
     pub(crate) fn capture_startup_images(&mut self, startup: crate::image_rotation::Startup) {
         if let Some(q) = &mut self.capture.queue {
             q.startup_images = Some(startup);
+            q.early_image_acquisition_effective = startup.effective;
         }
         if let Some(q) = self.active_trace().and_then(|t| t.queue.as_mut()) {
             q.startup_images = Some(startup);
+            q.early_image_acquisition_effective = startup.effective;
         }
     }
 

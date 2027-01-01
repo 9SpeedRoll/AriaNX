@@ -21,9 +21,9 @@ pub enum Page {
 impl Page {
     pub(crate) const fn title(self) -> &'static str {
         match self {
-            Self::Video => "Video",
+            Self::Video => "Video & Performance",
             Self::Controls => "Controls & Input",
-            Self::Performance => "Performance",
+            Self::Performance => "Advanced",
             Self::General => "General",
             Self::Mesh => "Mesh Network",
             Self::Developer => "Developer Options",
@@ -81,7 +81,7 @@ impl<'a> SettingsPage<'a> {
         match self.page {
             Page::Video => self.video(),
             Page::General => self.general(),
-            Page::Performance => self.performance(),
+            Page::Performance => self.advanced(),
             Page::Controls => self.controls(),
             Page::Developer => self.developer(),
             Page::Mesh => mesh::screen(&self.settings.global, self.caps, &self.mesh),
@@ -135,6 +135,13 @@ impl<'a> SettingsPage<'a> {
             screen.section(Some(K("settings/stream_settings"))),
             &[Sops, TerminateApp],
         );
+        if !self.caps.desktop {
+            screen.section(None).push(Row::new(
+                PinchToZoom,
+                Frontend("Pinch to zoom"),
+                Control::Toggle(g.pinch_to_zoom),
+            ).with_help(Frontend("In Touchscreen mode, pinch to zoom the stream and drag with two fingers to pan.")));
+        }
         screen.section(None).push(Row::new(
             PairingName,
             Frontend("Pairing name"),
@@ -157,7 +164,7 @@ impl<'a> SettingsPage<'a> {
         screen
     }
 
-    fn performance(&self) -> Screen {
+    fn video(&self) -> Screen {
         let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
         let s = self.stream();
@@ -165,6 +172,31 @@ impl<'a> SettingsPage<'a> {
             self.settings,
             self.caps.external_nx,
         ));
+        let rows = screen.section(Some(if self.caps.desktop {
+            L("Quality")
+        } else {
+            K("settings/quality")
+        }));
+        s.add(
+            rows,
+            &[
+                Fps,
+                Resolution,
+                LagWarning,
+                AspectRatio,
+                NativeScale,
+                Bitrate,
+                RecommendedBitrate,
+                Codec,
+                Hdr,
+            ],
+        );
+        let rows = screen.section(Some(Frontend("Frame pacing")));
+        s.add(rows, &[LowLatency]);
+        s.add(
+            screen.section(Some(K("artemis/settings/presentation"))),
+            &[Scale],
+        );
         let hud = screen.section(Some(Frontend("Performance overlay")));
         hud.push(Row::new(
             ShowFps,
@@ -196,29 +228,62 @@ impl<'a> SettingsPage<'a> {
             "settings/show_performance_tab",
             g.show_performance_tab,
         ));
-        let rows = screen.section(Some(Frontend("Frame pacing")));
-        s.add(rows, stream::PACING);
-        #[cfg(feature = "switch-display-clock")]
-        if !self.caps.desktop {
-            // Directly below the pacing mode it works with.
-            let at = rows
-                .iter()
-                .position(|r| r.field == LowLatency)
-                .map_or(rows.len(), |i| i + 1);
-            rows.insert(
-                at,
-                Row::new(
-                    VsyncAlignedPacing,
-                    Frontend("VSync-aligned pacing"),
-                    Control::Toggle(g.vsync_aligned_pacing),
-                )
-                .with_default(
-                    settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
-                    Frontend("Default: {}. Applies to all profiles."),
-                ),
+        if self.caps.upscaling {
+            s.add(
+                screen.section(Some(K("settings/image_adjustments"))),
+                stream::IMAGE,
             );
         }
+        let rows = screen.section(Some(K("artemis/settings/presentation")));
+        let z = self.settings.zoom_pan.normalized();
+        let pan = |field, title, value: f32| {
+            Row::new(
+                field,
+                Frontend(title),
+                Control::Slider {
+                    progress: (value + 1.) / 2.,
+                    detail: format!("{value:.2}"),
+                },
+            )
+        };
+        rows.extend([
+            Row::slider(
+                Zoom,
+                "artemis/overlay/zoom",
+                (z.zoom - 1.) / 3.,
+                format!("{:.1}x", z.zoom),
+            ),
+            pan(PanX, "Horizontal pan", z.pan_x),
+            pan(PanY, "Vertical pan", z.pan_y),
+        ]);
+        s.add(rows, &[RememberZoom]);
+        rows.push(Row::action(ResetZoom, K("artemis/settings/reset_zoom_pan")));
+        screen
+            .section(Some(K("artemis/settings/notes")))
+            .push(Row::new(
+                Notes,
+                K("artemis/settings/notes_text"),
+                Control::ReadOnly(None),
+            ));
+        screen
+    }
+    fn advanced(&self) -> Screen {
+        let mut screen = Screen::new(L(self.page.title()));
+        let g = &self.settings.global;
+        let s = self.stream();
+        let rows = screen.section(Some(if self.caps.desktop {
+            L("Quality")
+        } else {
+            K("settings/quality")
+        }));
+        s.add(rows, &[DecoderThreads, Hardware, FullRange]);
+        let rows = screen.section(Some(K("artemis/settings/title")));
+        s.add(rows, stream::CUSTOM);
+        if self.settings.stream.custom_resolution_enabled {
+            s.add(rows, &[LagWarning]);
+        }
         let rows = screen.section(Some(Frontend("Frame buffering")));
+        s.add(rows, &[QueueSize]);
         rows.push(Row::new(
             JitterBuffer,
             Frontend("Jitter smoothing"),
@@ -275,75 +340,6 @@ impl<'a> SettingsPage<'a> {
         screen
     }
 
-    fn video(&self) -> Screen {
-        let mut screen = Screen::new(L(self.page.title()));
-        let s = self.stream();
-        let rows = screen.section(Some(if self.caps.desktop {
-            L("Quality")
-        } else {
-            K("settings/quality")
-        }));
-        s.add(
-            rows,
-            &[
-                Fps,
-                Resolution,
-                LagWarning,
-                AspectRatio,
-                NativeScale,
-                Codec,
-                Hdr,
-                DecoderThreads,
-                Hardware,
-                Bitrate,
-                RecommendedBitrate,
-                FullRange,
-            ],
-        );
-        if self.caps.upscaling {
-            s.add(
-                screen.section(Some(K("settings/image_adjustments"))),
-                stream::IMAGE,
-            );
-        }
-        s.add(
-            screen.section(Some(K("artemis/settings/title"))),
-            stream::CUSTOM,
-        );
-        let rows = screen.section(Some(K("artemis/settings/presentation")));
-        s.add(rows, &[Scale]);
-        let z = self.settings.zoom_pan.normalized();
-        let pan = |field, title, value: f32| {
-            Row::new(
-                field,
-                Frontend(title),
-                Control::Slider {
-                    progress: (value + 1.) / 2.,
-                    detail: format!("{value:.2}"),
-                },
-            )
-        };
-        rows.extend([
-            Row::slider(
-                Zoom,
-                "artemis/overlay/zoom",
-                (z.zoom - 1.) / 3.,
-                format!("{:.1}x", z.zoom),
-            ),
-            pan(PanX, "Horizontal pan", z.pan_x),
-            pan(PanY, "Vertical pan", z.pan_y),
-        ]);
-        s.add(rows, &[RememberZoom]);
-        rows.push(Row::action(ResetZoom, K("artemis/settings/reset_zoom_pan")));
-        screen
-            .section(Some(K("artemis/settings/notes")))
-            .push(Row::new(
-                Notes,
-                K("artemis/settings/notes_text"),
-                Control::ReadOnly(None),
-            ));
-        screen
-    }
     fn controls(&self) -> Screen {
         let mut screen = Screen::new(L(self.page.title()));
         let g = &self.settings.global;
@@ -582,8 +578,6 @@ impl<'a> SettingsPage<'a> {
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
             (TripleBuffering, Toggle(v)) => g.disable_triple_buffer = !v,
             (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
-            #[cfg(feature = "switch-display-clock")]
-            (VsyncAlignedPacing, Toggle(v)) => g.vsync_aligned_pacing = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,
@@ -612,6 +606,7 @@ impl<'a> SettingsPage<'a> {
             (OverlayHold, Select(i)) => g.overlay_hold_time = i as i32,
             (MouseHold, Select(i)) => g.mouse_input_hold_time = i as i32,
             (DebugCorner, Select(i)) => g.debug_stats_corner = i as i32,
+            (PinchToZoom, Toggle(v)) => g.pinch_to_zoom = v,
             (DisableSwipe, Toggle(v)) => g.disable_overlay_swipe = v,
             (ShowWebConfig, Toggle(v)) => g.show_host_web_config = v,
             (ShowPerformance, Toggle(v)) => g.show_performance_tab = v,

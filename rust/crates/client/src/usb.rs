@@ -1,12 +1,51 @@
 //! Aria Link is a temporary route. Only the routing hint is saved.
 //! A new nonce requires fresh sockets, including for a previously paired PC.
 use crate::{address::Address, control::Result};
-use aria_usb_link::{Device, Link, TcpStats, MAX};
+use aria_usb_link::{Device, Link, TcpStats, UdpStats, MAX};
 use artemis_discovery::DiscoveryCandidate;
 use std::sync::Mutex;
 
 #[cfg(any(test, target_os = "horizon"))]
 pub(crate) const TEST_HOME: &str = "sdmc:/switch/AriaNX-USB-Test";
+
+#[cfg(any(test, target_os = "horizon"))]
+pub(crate) fn restartable(values: &[u32; 16]) -> bool {
+    // Bulk only. Never replace a live, draining or failed worker.
+    values[15] == 1 && values[14] == 1 && values[6] == 0
+}
+
+#[cfg(target_os = "horizon")]
+pub(crate) fn restart_after_wake() {
+    unsafe extern "C" {
+        fn artemis_usb_status(values: *mut u32);
+        fn artemis_usb_start();
+    }
+    let mut values = [0; 16];
+    // SAFETY: the UI thread owns the probe and native start reaps before reuse.
+    unsafe {
+        artemis_usb_status(values.as_mut_ptr());
+        if restartable(&values) {
+            artemis_usb_start();
+        }
+    }
+}
+
+#[test]
+fn only_cleanly_stopped_bulk_can_restart() {
+    for (kind, state, error, expected) in [
+        (1, 1, 0, true),
+        (1, 0, 0, false),
+        (1, 2, 0, false),
+        (1, 1, 1, false),
+        (0, 1, 0, false),
+    ] {
+        let mut values = [0; 16];
+        values[15] = kind;
+        values[14] = state;
+        values[6] = error;
+        assert_eq!(restartable(&values), expected);
+    }
+}
 
 /// Only a direct, single-argument launch of the separate test NRO opts in.
 /// libnx packs a trailing NUL for every argument. Never derive a directory
@@ -27,6 +66,7 @@ static DEVICE: Mutex<Option<Relay>> = Mutex::new(None);
 struct Relay {
     device: Device,
     failure: Option<TcpStats>,
+    failure_udp: Option<UdpStats>,
 }
 
 pub(crate) fn tcp_diagnostics() -> String {
@@ -49,6 +89,43 @@ pub(crate) fn tcp_diagnostics() -> String {
     } else {
         format!("{counts} {} {}", stats.last_stage, stats.last_errno)
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn udp_stats() -> Option<UdpStats> {
+    DEVICE.try_lock().ok().and_then(|state| {
+        state.as_ref().map(|relay| {
+            relay
+                .failure_udp
+                .unwrap_or_else(|| relay.device.udp_stats())
+        })
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn udp_diagnostics() -> String {
+    // Never wait on a socket operation. Copy only counters before formatting.
+    let stats = match DEVICE.try_lock() {
+        Ok(state) => match state.as_ref() {
+            Some(relay) => relay
+                .failure_udp
+                .unwrap_or_else(|| relay.device.udp_stats()),
+            None => return "UDP off".into(),
+        },
+        Err(_) => return "UDP busy".into(),
+    };
+    format!(
+        "S{} B{}({}/{}) D{} G{} NP{} RB{} SB{}",
+        stats.sent_datagrams,
+        stats.batched_sends,
+        stats.batched_datagrams,
+        stats.max_batch,
+        stats.drop_total(),
+        stats.video_rtp_gaps,
+        stats.dropped_no_peer,
+        stats.video_rcvbuf / 1024,
+        stats.video_sndbuf / 1024,
+    )
 }
 
 pub(crate) fn active() -> Option<Link> {
@@ -125,6 +202,7 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
     match relay.device.exchange(data, out) {
         Ok(n) => {
             relay.failure = None;
+            relay.failure_udp = None;
             *SESSION.lock().unwrap() = Ok(relay.device.link());
             n
         }
@@ -140,6 +218,9 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
                 }
                 stats
             });
+            relay
+                .failure_udp
+                .get_or_insert_with(|| relay.device.udp_stats());
             *SESSION.lock().unwrap() = Err(errno);
             relay.device.reset();
             0
@@ -173,8 +254,10 @@ mod tests {
         let n = unsafe { artemis_link_exchange([0u8].as_ptr(), 1, reply.as_mut_ptr()) };
         assert_eq!(n, 0);
         assert_eq!(tcp_diagnostics(), "A1 R64 W23 X1 read 35");
+        assert!(udp_diagnostics().starts_with("S0 B0(0/0) D0 G0 NP0"));
         artemis_link_reset();
         assert_eq!(tcp_diagnostics(), "TCP off");
+        assert_eq!(udp_diagnostics(), "UDP off");
     }
 
     #[test]

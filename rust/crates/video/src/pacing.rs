@@ -164,7 +164,27 @@ const LATE_HOLD: Duration = Duration::from_secs(1);
 const STALL_HISTORY: Duration = Duration::from_secs(5);
 
 mod recovery;
-pub use recovery::StallRecovery;
+mod smooth;
+
+#[cfg(any(test, feature = "pacing-replay"))]
+mod trial;
+#[cfg(any(test, feature = "pacing-replay"))]
+pub use trial::StallRecovery;
+
+// The fixed high-rate credit threshold differs from the RTP rounding
+// tolerance used by use_ready_picture.
+const FAST_SOURCE_FPS: f64 = 54.0;
+// Confirmed slow cadences up to this rate keep very fresh singletons on
+// one phase. Near-full rates above it must draw immediately.
+const SLOW_SOURCE_FPS: f64 = 50.0;
+
+enum Draw<'a> {
+    Ordinary,
+    Aligned,
+    LowPair(&'a mut bool),
+    #[cfg(any(test, feature = "pacing-replay"))]
+    Trial(&'a mut StallRecovery),
+}
 
 pub struct FrameQueue<T> {
     queue: VecDeque<Queued<T>>,
@@ -175,6 +195,7 @@ pub struct FrameQueue<T> {
     adaptive: Adaptive,
     reserve: Option<Reserve>,
     steady: Option<SteadyDelivery>,
+    aligned: recovery::Aligned,
     playout: Option<playout::Playout>,
     filter: ArrivalFilter,
     stats: QueueStats,
@@ -194,6 +215,7 @@ impl<T> FrameQueue<T> {
             adaptive: Adaptive::default(),
             reserve: None,
             steady: None,
+            aligned: Default::default(),
             playout: None,
             filter: ArrivalFilter::default(),
             stats: QueueStats::default(),
@@ -345,6 +367,11 @@ impl<T> FrameQueue<T> {
     /// Inspect geometry before committing a low-latency selection.
     pub fn newest(&self) -> Option<&T> {
         self.queue.back().map(|entry| &entry.frame)
+    }
+
+    /// Decode completion timestamp of the earliest picture currently queued.
+    pub fn oldest_ready(&self) -> Option<Duration> {
+        self.queue.front().map(|entry| entry.timing.decode_done)
     }
 
     /// Both pictures must already belong to the owner before a catch-up.
@@ -507,7 +534,31 @@ impl<T> FrameQueue<T> {
     /// Returns a fresh frame and its timestamps. None means hold the previous
     /// frame or wait for startup. Pass the latest present cost if available.
     pub fn draw(&mut self, now: Duration, cost: Option<PresentCost>) -> Option<(T, FrameTiming)> {
-        self.draw_inner(now, cost, None, None)
+        self.draw_inner(now, cost, Draw::Ordinary)
+    }
+
+    /// Sparse Smooth pictures already have credit-based repeats. Deferring
+    /// them again can turn a regular two-refresh hold into three.
+    pub fn deferrable_decode(&self) -> Option<Duration> {
+        let first = self.queue.front()?;
+        let eligible = self.fps == 60
+            && ((self.mode == Pacing::Balanced && self.target == 1)
+                || (self.mode == Pacing::Adaptive
+                    && self.reserve.as_ref().is_some_and(|r| {
+                        r.switch_reserve() && r.expected_singles.is_none() && r.full_rate()
+                    })
+                    && (self.adaptive.arrivals.fps == 0.0
+                        || self.adaptive.arrivals.fps >= FAST_SOURCE_FPS)));
+        (eligible && first.measured).then_some(first.timing.decode_done)
+    }
+
+    /// The Switch owner identifies draws locked to a 60 Hz display.
+    pub fn draw_aligned(
+        &mut self,
+        now: Duration,
+        cost: Option<PresentCost>,
+    ) -> Option<(T, FrameTiming)> {
+        self.draw_inner(now, cost, Draw::Aligned)
     }
 
     /// One diagnostic draw. The caller validates picture IDs and generation.
@@ -518,18 +569,19 @@ impl<T> FrameQueue<T> {
         cost: Option<PresentCost>,
     ) -> Option<(T, FrameTiming, bool)> {
         let mut changed = false;
-        let (picture, timing) = self.draw_inner(now, cost, None, Some(&mut changed))?;
+        let (picture, timing) = self.draw_inner(now, cost, Draw::LowPair(&mut changed))?;
         Some((picture, timing, changed))
     }
 
     /// Trial only. Keep deadline and accounting identical to ordinary draws.
+    #[cfg(any(test, feature = "pacing-replay"))]
     pub fn draw_recovering(
         &mut self,
         now: Duration,
         cost: Option<PresentCost>,
         recovery: &mut StallRecovery,
     ) -> Option<(T, FrameTiming)> {
-        self.draw_inner(now, cost, Some(recovery), None)
+        self.draw_inner(now, cost, Draw::Trial(recovery))
     }
 
     pub fn depth(&self) -> usize {
@@ -564,9 +616,9 @@ impl<T> FrameQueue<T> {
         &mut self,
         now: Duration,
         cost: Option<PresentCost>,
-        recovery: Option<&mut StallRecovery>,
-        low_pair: Option<&mut bool>,
+        draw: Draw<'_>,
     ) -> Option<(T, FrameTiming)> {
+        let aligned = matches!(draw, Draw::Aligned);
         self.burst = 0;
         let depth = self.queue.len();
         let retained = std::mem::take(&mut self.adaptive.retained_pair);
@@ -580,156 +632,9 @@ impl<T> FrameQueue<T> {
                 };
                 due + 1
             }
-            Selection::Fresh { .. } => {
-                if self.stats.selected > 0 && depth <= self.target + 1 {
-                    if let Some(front) = self.queue.front() {
-                        let cap = if self.fps > 0 {
-                            350.0 / self.fps as f64
-                        } else {
-                            8.0
-                        };
-                        let lead = present_gate_lead_ms(cost, self.filter.jitter / 1e6).min(cap);
-                        let gate = Duration::from_nanos((lead * 1e6) as u64);
-                        self.stats.early += u64::from(now < front.deadline.saturating_sub(gate));
-                    }
-                }
-                // Only retain already decoded pictures. Never wait to fill a reserve.
-                // The age limit applies at selection, before GPU submission.
-                let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
-                if keep == 0
-                    || self.steady.as_ref().is_some_and(|link| {
-                        link.skip_older(self.queue[0].timing, self.queue[1].timing, now)
-                    })
-                {
-                    depth
-                } else {
-                    let first = depth.saturating_sub(keep + 1);
-                    (first..depth - 1)
-                        .find(|&i| {
-                            let t = self.queue[i].timing;
-                            self.queue[i].measured
-                                && !t.network_complete.is_zero()
-                                && t.network_complete <= t.decode_done
-                                && t.decode_done <= now
-                                && now - t.network_complete <= Duration::from_millis(limit_ms)
-                        })
-                        .map_or(depth, |i| i + 1)
-                }
-            }
+            Selection::Fresh { .. } => self.fresh_due(now, cost),
             Selection::Credit if self.playout.is_some() => 0,
-            Selection::Credit => {
-                self.adaptive.record_draw(now);
-                // A learned cadence can include intentional 24/30 fps
-                // holds. Let those run until the source is truly paused.
-                let tail_age = if self.stats.selected == 0 {
-                    IDLE_TAIL
-                } else {
-                    SOURCE_PAUSE
-                };
-                // A 10 fps source can refresh the back of the queue before
-                // every timeout. Bound the oldest picture's wait instead.
-                // The last paced draw below still protects regular cadence.
-                let idle_tail = self
-                    .queue
-                    .front()
-                    .is_some_and(|first| now.saturating_sub(first.timing.decode_done) >= tail_age);
-                if self.stats.selected == 0 && depth <= self.target.min(1) && !idle_tail {
-                    return None;
-                }
-                let backlog = depth >= self.limit;
-                if depth > 0 && (self.stats.selected == 0 || self.adaptive.resync || backlog) {
-                    if backlog {
-                        self.adaptive.arrivals = Arrivals::default();
-                    }
-                    let recovering = self.adaptive.resync && self.stats.selected > 0 && !backlog;
-                    self.adaptive.credit = 0.0;
-                    self.adaptive.resync = false;
-                    self.adaptive.last_paced_pick = Some(now);
-                    self.stats.resyncs += 1;
-                    // After an empty draw, two regular pictures may finish
-                    // before the next tick. Show the first while still fresh.
-                    // Leave the second for normal credit and stale checks.
-                    if recovering
-                        && depth == 2
-                        && self.target == 0
-                        && self.reserve.as_ref().is_some_and(|r| {
-                            r.transport.is_none()
-                                && (r.established_cadence() || r.source_step.is_some())
-                                && now.saturating_sub(self.queue[0].timing.decode_done) < r.period
-                        })
-                    {
-                        self.adaptive.retained_pair = true;
-                        1
-                    } else {
-                        // Trim to target + 1, then select the oldest retained frame.
-                        depth.saturating_sub(self.target).max(1)
-                    }
-                } else {
-                    let target = if self.adaptive.arrivals.fps == 30.0
-                        && self
-                            .reserve
-                            .as_ref()
-                            .is_some_and(|r| r.expected_singles == Some(0))
-                    {
-                        // At half rate one picture covers two refreshes.
-                        // A two-picture target would take the credit loop
-                        // out of its 30/60 lock on each empty hold.
-                        self.target.min(1)
-                    } else if self.reserve.is_some()
-                        && self.fps == 60
-                        && depth > 0
-                        && self.adaptive.arrivals.fps >= 54.0
-                    {
-                        // At full rate, don't repeat an image just to
-                        // refill a reserve drained by jitter.
-                        self.target.min(depth)
-                    } else {
-                        self.target
-                    };
-                    let mut due = self.adaptive.due(depth, target);
-                    if due == 0
-                        && depth > 0
-                        && self.reserve.as_ref().is_some_and(|r| {
-                            r.use_ready_picture(self.target, self.adaptive.arrivals.fps)
-                        })
-                    {
-                        self.adaptive.credit = 0.0;
-                        due = 1;
-                    }
-                    if due == 0
-                        && idle_tail
-                        && self
-                            .adaptive
-                            .last_paced_pick
-                            .is_none_or(|pick| now.saturating_sub(pick) >= SOURCE_PAUSE)
-                    {
-                        // Drain one per refresh even if no more packets arrive.
-                        // Preserve the ordinary backlog and resync policies.
-                        self.adaptive.credit = 0.0;
-                        1
-                    } else if due == 0 {
-                        // If we kept drawing through an idle source, the
-                        // next isolated update should use the next refresh.
-                        if depth == 0
-                            && self.adaptive.arrivals.fps == 0.0
-                            && self
-                                .adaptive
-                                .arrivals
-                                .last
-                                .is_some_and(|last| now.saturating_sub(last) >= SOURCE_PAUSE)
-                        {
-                            self.adaptive.reset();
-                        }
-                        self.stats.scheduled_holds += 1;
-                        return None;
-                    } else {
-                        if depth != 0 {
-                            self.adaptive.last_paced_pick = Some(now);
-                        }
-                        due.min(depth)
-                    }
-                }
-            }
+            Selection::Credit => self.smooth_due(now, aligned)?,
         };
         if due == 0 {
             if self.stats.selected > 0 {
@@ -741,69 +646,19 @@ impl<T> FrameQueue<T> {
             }
             return None;
         }
-        // Release at most one excess picture when a stable interval has
-        // earned a smaller reserve. Never postpone a sparse tail to refill.
-        let mut due = due;
-        if let Some(reserve) = &mut self.reserve {
-            // Credit can leave a permanent extra frame after a burst even
-            // when the reserve target stayed the same. Retire at most one
-            // stale picture on a real draw, never on a scheduled hold.
-            let behind = self.fps == 60
-                && due == 1
-                && depth > self.target + 1
-                && (self.adaptive.arrivals.fps >= 54.0
-                    // A stamp discontinuity after saving a pair can zero
-                    // the estimate for 250 ms. The successor still ages.
-                    || (retained && reserve.source_step.is_none()
-                        && reserve.rtp[3].zip(reserve.rtp[4])
-                            .is_none_or(|(a,b)| (750..1530).contains(&b.wrapping_sub(a)))))
-                && self.queue.front().is_some_and(|frame| {
-                    now.saturating_sub(frame.timing.decode_done)
-                        >= reserve.period * (self.target as u32 + 1)
-                });
-            if reserve.since_late >= LATE_HOLD
-                // After recurring stalls leave one more picture from the
-                // recovery burst. Never wait for it or grow queue capacity.
-                && (!reserve.recurring || depth > self.target + 2)
-                && (std::mem::take(&mut reserve.trim) || behind)
-                && depth > self.target + due
-            {
-                due += 1;
+        let mut due = self.release_surplus(now, due, retained);
+        if self.mode == Pacing::Balanced && self.fps == 60 && self.target == 1 {
+            if !aligned {
+                self.aligned = Default::default();
             }
-            // A scheduled hold can leave the same surplus as a resync.
-            self.adaptive.retained_pair |= due == 1
-                && depth == 2
-                && self.target == 0
-                && !reserve.keeps_spare
-                && reserve.transport.is_none()
-                && !reserve.coarse_clock()
-                && reserve.established_cadence();
-            // Retire at most one additional stale picture. Keep the full
-            // reserve and, after a five-refresh stall, one extra picture.
-            if reserve.full_rate_left > 0
-                && !reserve.recurring
-                && self.target == 2
-                && depth > self.target + due + usize::from(reserve.last_stall.is_some())
-                && self.queue.get(due - 1).is_some_and(|frame| {
-                    let at = frame.timing.network_complete;
-                    frame.measured
-                        && !at.is_zero()
-                        && now.saturating_sub(at) >= Duration::from_millis(60)
-                })
-            {
-                due += 1;
-            }
-        }
-        if let Some(recovery) = recovery {
-            if self.mode == Pacing::Balanced
-                && self.fps == 60
-                && self.target == 1
-                && recovery.correct(now, &self.queue, due)
-            {
-                due += 1;
-            }
-        }
-        if let Some(changed) = low_pair {
+            let advance = match draw {
+                Draw::Aligned => self.aligned.release(now, &self.queue, due),
+                #[cfg(any(test, feature = "pacing-replay"))]
+                Draw::Trial(recovery) => recovery.correct(now, &self.queue, due),
+                _ => false,
+            };
+            due += usize::from(advance);
+        } else if let Draw::LowPair(changed) = draw {
             if self.mode == Pacing::LowLatency
                 && self.fps == 60
                 && self.target == 1
@@ -815,6 +670,48 @@ impl<T> FrameQueue<T> {
                 *changed = true;
             }
         }
+        self.take_due(due)
+    }
+
+    fn fresh_due(&mut self, now: Duration, cost: Option<PresentCost>) -> usize {
+        let depth = self.queue.len();
+        if self.stats.selected > 0 && depth <= self.target + 1 {
+            if let Some(front) = self.queue.front() {
+                let cap = if self.fps > 0 {
+                    350.0 / self.fps as f64
+                } else {
+                    8.0
+                };
+                let lead = present_gate_lead_ms(cost, self.filter.jitter / 1e6).min(cap);
+                let gate = Duration::from_nanos((lead * 1e6) as u64);
+                self.stats.early += u64::from(now < front.deadline.saturating_sub(gate));
+            }
+        }
+        // Only retain already decoded pictures. Never wait to fill a reserve.
+        // The age limit applies at selection, before GPU submission.
+        let (keep, limit_ms) = self.mode.policy().retention(self.fps, self.target, depth);
+        if keep == 0
+            || self.steady.as_ref().is_some_and(|link| {
+                link.skip_older(self.queue[0].timing, self.queue[1].timing, now)
+            })
+        {
+            depth
+        } else {
+            let first = depth.saturating_sub(keep + 1);
+            (first..depth - 1)
+                .find(|&i| {
+                    let t = self.queue[i].timing;
+                    self.queue[i].measured
+                        && !t.network_complete.is_zero()
+                        && t.network_complete <= t.decode_done
+                        && t.decode_done <= now
+                        && now - t.network_complete <= Duration::from_millis(limit_ms)
+                })
+                .map_or(depth, |i| i + 1)
+        }
+    }
+
+    fn take_due(&mut self, due: usize) -> Option<(T, FrameTiming)> {
         self.stats.skipped += (due - 1) as u64;
         for skipped in self.queue.drain(..due - 1) {
             self.stats.skip_timing.record(skipped.arrival);
@@ -942,6 +839,37 @@ struct Reserve {
 }
 
 impl Reserve {
+    // 90 kHz RTP. The full-rate window allows 2% drift. A half-rate
+    // interval allows two ticks of noise at each endpoint.
+    const FULL_RATE_EDGE: u32 = 1530;
+    const HALF_RATE_START: u32 = 2996;
+
+    fn latest_step(&self) -> Option<u32> {
+        self.rtp[3].zip(self.rtp[4]).map(|(a, b)| b.wrapping_sub(a))
+    }
+
+    fn regular_pair(x: u32, y: u32, upper: u32) -> bool {
+        x.min(y) > Self::FULL_RATE_EDGE && x.max(y) <= upper && x.abs_diff(y) <= 1
+    }
+
+    fn switch_reserve(&self) -> bool {
+        !self.keeps_spare && self.transport.is_none()
+    }
+
+    fn half_rate(&self, fps: f64) -> bool {
+        fps == 30.0 && self.expected_singles == Some(0)
+    }
+
+    // Preserve full-rate reserves and the half-rate lock. Without
+    // stamps rely on the draw's measured age and a ready successor.
+    fn changing_rate(&self) -> bool {
+        !self.full_rate()
+            && self.expected_singles != Some(0)
+            && self
+                .latest_step()
+                .is_none_or(|step| (Self::FULL_RATE_EDGE..Self::HALF_RATE_START).contains(&step))
+    }
+
     fn use_ready_picture(&self, target: usize, fps: f64) -> bool {
         // With no Switch reserve, let an empty tick supply the repeat.
         // Holding a ready picture for credit can make it stale on the next
@@ -1035,7 +963,7 @@ impl Reserve {
                     return Some(60.);
                 }
             }
-            Some(2996..=3004) => {
+            Some(Self::HALF_RATE_START..=3004) => {
                 // Two double steps separated by n single steps cover n+2
                 // refreshes and n+1 pictures. Stop at 58 fps (28 singles)
                 // so occasional unrelated losses don't establish a cadence.
@@ -1060,7 +988,7 @@ impl Reserve {
                 // Both intervals survived the discontinuity check above.
                 let (x, y) = (b.wrapping_sub(a), c.wrapping_sub(b));
                 let shorter = x.min(y);
-                if !tracking || shorter <= 1530 {
+                if !tracking || shorter <= Self::FULL_RATE_EDGE {
                     return None;
                 }
                 // Require 1% agreement. Once established, allow one lost
@@ -1084,9 +1012,9 @@ impl Reserve {
     fn full_rate(&self) -> bool {
         // Host catch-up can briefly run at twice the stream rate. Keep the
         // slow edge at 2% so a 58 fps game still gets its scheduled holds.
-        self.rtp[0]
-            .zip(self.rtp[4])
-            .is_some_and(|(first, last)| (4 * 750..=4 * 1530).contains(&last.wrapping_sub(first)))
+        self.rtp[0].zip(self.rtp[4]).is_some_and(|(first, last)| {
+            (4 * 750..=4 * Self::FULL_RATE_EDGE).contains(&last.wrapping_sub(first))
+        })
     }
 
     // Returns true when the arrival estimate must restart independently
@@ -1101,7 +1029,7 @@ impl Reserve {
         let fallback = !self.keeps_spare
             && empty
             && self.regular_decodes >= 8
-            && (self.rtp[3].is_none() || self.rtp[4].is_none() || self.coarse_clock())
+            && (self.latest_step().is_none() || self.coarse_clock())
             && (Duration::from_micros(20_834)..Duration::from_millis(31)).contains(&gap);
         self.regular_decodes =
             if (Duration::from_micros(17_000)..=Duration::from_micros(18_519)).contains(&gap) {
@@ -1154,7 +1082,7 @@ impl Reserve {
         // The host can leave a partial slot between cadences. When the
         // old clock resets with no spare left, don't spend the next two
         // draws rebuilding a reserve for a gap already present at source.
-        let step = self.rtp[3].zip(self.rtp[4]).map(|(a, b)| b.wrapping_sub(a));
+        let step = self.latest_step();
         let established = self.source_step.is_some_and(|a| {
             self.rtp[..4].windows(2).all(|w| {
                 w[0].zip(w[1])
@@ -1217,7 +1145,7 @@ impl Reserve {
     fn near_full_run(&self) -> bool {
         self.rtp[1..].windows(2).all(|w| {
             w[0].zip(w[1])
-                .is_some_and(|(a, b)| (1530..=1668).contains(&b.wrapping_sub(a)))
+                .is_some_and(|(a, b)| (Self::FULL_RATE_EDGE..=1668).contains(&b.wrapping_sub(a)))
         })
     }
 
@@ -1226,7 +1154,7 @@ impl Reserve {
             return None;
         };
         let (x, y) = (b.wrapping_sub(a), c.wrapping_sub(b));
-        (x.min(y) > 1530 && x.max(y) <= 1667 && x.abs_diff(y) <= 1).then_some(y)
+        Self::regular_pair(x, y, 1667).then_some(y)
     }
 
     fn source_gap(&self, gap: Duration) -> bool {
@@ -1236,11 +1164,11 @@ impl Reserve {
         let (x, y, z) = (b.wrapping_sub(a), c.wrapping_sub(b), d.wrapping_sub(c));
         // Allow one tick of rounding around 54 fps. Exclude full-rate
         // steps, a missing 60 Hz frame (3000 ticks), and delivery stalls.
-        x.min(y) > 1530 && x.max(y) <= 1668 && x.abs_diff(y) <= 1 && self.slow_interval(z, gap)
+        Self::regular_pair(x, y, 1668) && self.slow_interval(z, gap)
     }
 
     fn slow_interval(&self, z: u32, gap: Duration) -> bool {
-        (1799..2996).contains(&z)
+        (1799..Self::HALF_RATE_START).contains(&z)
             && gap < self.period * 2
             && gap.abs_diff(Duration::from_nanos(u64::from(z) * 100_000 / 9)) < self.period / 2
     }
@@ -1457,6 +1385,21 @@ fn full_rate_grace_expires_on_a_slower_source_or_broken_timeline() {
         reserve.record_stream_time(next);
         assert_eq!(reserve.full_rate_left, 0);
     }
+}
+
+#[test]
+fn cadence_edges_keep_their_distinct_rounding_allowances() {
+    let mut reserve = Reserve::new(2, 60);
+    let origin = u32::MAX - 100;
+    for (step, changing) in [(1529, false), (1530, true), (2995, true), (2996, false)] {
+        reserve.rtp[3] = Some(origin);
+        reserve.rtp[4] = Some(origin.wrapping_add(step));
+        assert_eq!(reserve.latest_step(), Some(step));
+        assert_eq!(reserve.changing_rate(), changing);
+    }
+    assert!(!Reserve::regular_pair(1530, 1531, 1667));
+    assert!(!Reserve::regular_pair(1667, 1668, 1667));
+    assert!(Reserve::regular_pair(1667, 1668, 1668));
 }
 
 #[derive(Default)]

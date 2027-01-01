@@ -64,6 +64,7 @@ mod connection_test;
 mod integration;
 mod reload;
 mod stream_error;
+mod wake;
 use connection_test::{
     BitrateOverride, ConnectionTestOutcome, ConnectionTestScreen, LaunchBinding, ScreenEffect,
 };
@@ -192,6 +193,9 @@ pub struct Console {
     // A saved row number alone can refer to a different host after deletion.
     watched: Option<(usize, crate::hosts::Target)>,
     network_invalidated: bool,
+    wake_link: bool,
+    // One read-only reconnect, cancelled by subsequent navigation.
+    wake_host: Option<Box<wake::Wake>>,
     link: Link,
     action: Option<Action>,
     profile_action: Option<ProfileAction>,
@@ -261,6 +265,8 @@ impl Console {
             pairing_events: Default::default(),
             watched: None,
             network_invalidated: false,
+            wake_link: false,
+            wake_host: None,
             link: Link::default(),
             action: None,
             profile_action: None,
@@ -276,7 +282,7 @@ impl Console {
         }
     }
 
-    pub fn catalog(&self) -> Option<std::rc::Rc<crate::localized::Catalog>> {
+    pub fn catalog(&self) -> Option<crate::localized::SharedCatalog> {
         crate::localized::catalog(
             &self.library.settings.global.app_locale,
             &self.system_locale,
@@ -355,6 +361,11 @@ impl Console {
         self.executable.as_deref()
     }
 
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn network_available(&self) -> bool {
+        self.network.is_some()
+    }
+
     pub fn network(&mut self, ip: [u8; 4], netmask: [u8; 4]) {
         self.network_on(ip, netmask, [0; 4], [0; 16]);
     }
@@ -366,6 +377,9 @@ impl Console {
         gateway: [u8; 4],
         uuid: [u8; 16],
     ) {
+        if let Some(wake) = &mut self.wake_host {
+            wake.sampled = true;
+        }
         let ip = Ipv4Addr::from(ip);
         let mask = Ipv4Addr::from(netmask);
         let bits = u32::from(mask);
@@ -395,6 +409,10 @@ impl Console {
         self.gateway = gateway;
         if changed || profile.is_some() {
             self.network_profile = profile;
+        }
+        let resumed = self.network.is_some() && std::mem::take(&mut self.wake_link);
+        if resumed && !changed {
+            self.library.mesh.link_changed(true);
         }
         if changed {
             self.link.retire();
@@ -554,6 +572,8 @@ impl Console {
         if self.pending.is_some() {
             return Err("Already busy".into());
         }
+        #[cfg(any(test, target_os = "horizon"))]
+        crate::app_lifecycle::watch_link(&self.link);
         self.pending = Some(Pending::spawn(cancel, work)?);
         self.message = message.into();
         Ok(())
@@ -597,7 +617,7 @@ impl Console {
         let Some(pending) = self.pending.as_ref() else {
             return false;
         };
-        let refreshing = matches!(pending.reload, Reload::Required);
+        let refreshing = matches!(pending.reload, Reload::Required | Reload::Wake);
         let (label, start) = match pending.host_check {
             Some(start) => ("PC check", start),
             None if refreshing => ("App refresh", pending.started),
@@ -628,6 +648,13 @@ impl Console {
             pending.cancel.progress.host_stage(),
             elapsed.as_millis()
         ));
+        if matches!(pending.reload, Reload::Wake) {
+            self.watched = None;
+            if !cancelled {
+                self.wake_failed(std::time::Instant::now());
+            }
+            return true;
+        }
         if refreshing || pending.quit_check {
             self.discard_apps();
         } else if self.apps.is_none() {
@@ -771,6 +798,8 @@ impl Console {
         if discovery.is_none() && network.is_none() && routes.candidates(vec![])?.is_empty() {
             return Err("Connect to a network to discover hosts".into());
         }
+        #[cfg(any(test, target_os = "horizon"))]
+        crate::app_lifecycle::watch_link(&self.link);
         Pending::spawn(self.link.token(), move |cancel| {
             cancel.check()?;
             let subnets = routes.subnets()?;
@@ -977,7 +1006,7 @@ impl Console {
             // Back still belongs to the current tab or confirmation.
             "Loading applications..."
         } else {
-            if matches!(reload, Reload::Required) {
+            if matches!(reload, Reload::Required | Reload::Wake) {
                 self.art.pause();
             } else {
                 self.art.clear();
@@ -1102,7 +1131,11 @@ impl Console {
         self.shortcut = None;
         self.relaunch = None;
         self.clear_connection_test();
-        self.art.clear();
+        if self.wake_host.is_some() {
+            self.art.pause();
+        } else {
+            self.art.clear();
+        }
         self.apps = None;
         self.action = None;
         self.text = None;
@@ -1129,11 +1162,64 @@ impl Console {
         false
     }
 
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn on_wake(&mut self) {
+        self.wake_link = true;
+        self.remember_wake_host();
+        self.link.retire();
+        if let Some(scan) = &self.auto_scan {
+            scan.cancel.cancel();
+        }
+        self.browser.interrupt();
+        self.exit_prompt = false;
+        self.route_review = None;
+        self.forgotten = None;
+        self.retry = None;
+        self.stream_error = None;
+        self.launched = None;
+        self.profile_action = None;
+        self.settings_tab = None;
+        if self.pending.is_some()
+            || self.auto_scan.is_some()
+            || self.shortcut.is_some()
+            || self.apps.is_some()
+            || self.watched.is_some()
+            || self.text.is_some()
+            || self.browser.page() == artemis_host_ui::Page::Discovery
+        {
+            self.expire_connection();
+        }
+        self.action = None;
+        self.relaunch = None;
+        self.message.clear();
+        if self.wake_host.is_some() {
+            self.message = "Waiting for Wi-Fi...    B  Cancel".into();
+        }
+    }
+
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn prepare_destination(&mut self) {
+        // A sidebar selection made after wake supersedes the old connection.
+        // Consume the old wake before creating any work for that selection.
+        if crate::app_lifecycle::take_wake() {
+            self.on_wake();
+            self.wake_input(artemis_display::Action::Back, None);
+        }
+    }
+
+    #[cfg(any(test, target_os = "horizon"))]
+    pub(crate) fn reconnecting(&self) -> bool {
+        self.wake_host.is_some()
+    }
+
     pub fn poll(&mut self) -> bool {
         if self.stale() || self.retire_check() || self.poll_discovery() {
             return true;
         }
         if self.pending.is_none() {
+            if self.wake_host.is_some() {
+                return self.reconnect_after_wake(std::time::Instant::now());
+            }
             if let Some(intent) = &self.shortcut {
                 let ready = !self.library.mesh.pending()
                     || self
@@ -1201,7 +1287,9 @@ impl Console {
         // A fast operation can finish between the platform's periodic polls.
         // Read the live interface before consuming any new route or pin.
         #[cfg(target_os = "horizon")]
-        crate::switch::update_network(self);
+        if !self.reconnecting() {
+            crate::switch::update_network(self);
+        }
         let pending = self.pending.take().unwrap();
         let result = pending
             .task
@@ -1241,6 +1329,12 @@ impl Console {
             // Even an exchange that won the Back/cancel race belongs to the
             // previous network. Do not save, reopen Apps, or follow up Quit.
             self.network_invalidated = false;
+            return true;
+        }
+        if matches!(pending.reload, Reload::Wake) {
+            if !pending.cancel.cancelled() {
+                self.finish_wake(result);
+            }
             return true;
         }
         if matches!(pending.reload, Reload::Retired) {
@@ -1603,6 +1697,9 @@ impl Console {
     }
 
     pub fn page(&self) -> artemis_display::Page {
+        if let Some(page) = self.wake_page() {
+            return page;
+        }
         let profile = &self.library.settings.stream;
         let mut page = if let Some(screen) = &self.connection_test {
             let mut page = screen.page(self.catalog().as_deref());
@@ -1678,6 +1775,7 @@ impl Console {
     /// Event-driven frontends can block on user input when all jobs are idle.
     pub fn needs_poll(&self) -> bool {
         self.pending.is_some()
+            || self.wake_host.is_some()
             || self.auto_scan.is_some()
             || self.shortcut.is_some()
             || self.network_invalidated
@@ -1691,6 +1789,9 @@ impl Console {
     pub fn graphical_page(&mut self) -> artemis_display::Page {
         // Only inspect the automatically selected saved host on first launch.
         // Repaints, completed Adds and shortcut returns must not start a job.
+        if self.wake_host.is_some() {
+            return self.page();
+        }
         let startup = std::mem::take(&mut self.first_graphical_frame);
         if self.pending.is_none() && self.shortcut.is_none() && self.stream_error.is_none() {
             let mesh = artemis_ui::Page::available(self.library.mesh.capabilities())
@@ -1783,6 +1884,14 @@ impl Console {
 
     pub fn touch(&mut self, action: artemis_display::Action) -> Result<bool> {
         use artemis_display::Action;
+        if let Action::Buttons(keys) = action {
+            if self.wake_host.is_some() {
+                return self.input(keys);
+            }
+        }
+        if self.wake_input(action, None) {
+            return Ok(true);
+        }
         if self.exit_prompt || self.stream_error.is_some() {
             return self.input(match action {
                 Action::Confirm => artemis_host_ui::keys::A,
@@ -1835,6 +1944,9 @@ impl Console {
     }
 
     fn route_input(&mut self, keys: u64, page: Option<&mut artemis_display::Page>) -> Result<bool> {
+        if keys != u64::MAX && self.wake_host.is_some() {
+            return Ok(self.wake_input(artemis_display::Action::Buttons(keys), page));
+        }
         // The platform shutdown sentinel must never wait for user input.
         if keys == u64::MAX {
             return Ok(false);
@@ -2312,6 +2424,9 @@ impl Console {
 
     /// Set ansi for the libnx console. Plain desktop output preserves Unicode.
     pub fn render_text(&self, ansi: bool) -> String {
+        if self.wake_host.is_some() {
+            return format!("{}\n", self.message);
+        }
         if let Some((host, pin)) = self.pairing() {
             let clear = if ansi { "\x1b[2J\x1b[H" } else { "" };
             let prompt = if pin.is_empty() {
@@ -2369,15 +2484,20 @@ impl Console {
     /// Stop the network worker before libnx closes sockets. Never publish
     /// results at exit, even if the worker won the cancellation race.
     pub fn stop_worker(&mut self) {
+        // Request every cancellation before waiting on any one owner.
+        if let Some(scan) = &self.auto_scan {
+            scan.cancel.cancel();
+        }
+        if let Some(pending) = &self.pending {
+            pending.cancel.cancel();
+        }
         if let Some((_, task)) = self.retiring_check.take() {
             let _ = task.join();
         }
         if let Some(scan) = self.auto_scan.take() {
-            scan.cancel.cancel();
             let _ = scan.task.join();
         }
         if let Some(pending) = self.pending.take() {
-            pending.cancel.cancel();
             let _ = pending.task.join();
             if pending.pairing.is_some() {
                 self.pair_event(format!("{} result=exit", pending.cancel.progress.summary()));
@@ -2424,6 +2544,140 @@ mod tests {
             assert!(Instant::now() < end, "{}", ui.render());
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn a_post_wake_sidebar_destination_survives_the_return_to_the_browser() {
+        let home = Home::new("wake-destination");
+        let mut ui = home.open();
+        ui.network([192, 168, 1, 7], [255, 255, 255, 0]);
+        ui.start("Old request", |_| Err("old".into())).unwrap();
+        let old = ui.pending.as_ref().unwrap().cancel.clone();
+        crate::app_lifecycle::artemis_lifecycle_notify(crate::app_lifecycle::BACKGROUND);
+        assert!(old.stale_link() && old.commit_quit().is_err());
+        ui.prepare_destination();
+        wait(&mut ui);
+        assert!(ui.wake_link);
+        ui.network([192, 168, 1, 7], [255, 255, 255, 0]);
+        assert!(!ui.wake_link);
+        ui.start("New destination", |_| {
+            Ok(Reply::Found(Host {
+                address: "after-wake.local".into(),
+                ..Default::default()
+            }))
+        })
+        .unwrap();
+        assert!(!crate::app_lifecycle::take_wake());
+        assert!(!ui.pending.as_ref().unwrap().cancel.cancelled());
+        wait(&mut ui);
+        assert_eq!(ui.library.hosts.list()[0].address, "after-wake.local");
+    }
+
+    #[test]
+    fn wake_retires_a_completed_host_job_even_if_back_could_not_cancel_it() {
+        let home = Home::new("wake-late");
+        let mut ui = home.open();
+        ui.start("Checking host", |_| {
+            Ok(Reply::Found(Host {
+                address: "late.local".into(),
+                ..Default::default()
+            }))
+        })
+        .unwrap();
+        let pending = ui.pending.as_mut().unwrap();
+        pending.pairing = Some(("late.local".into(), "1234".into()));
+        let token = pending.cancel.clone();
+        ui.exit_prompt = true;
+        ui.on_wake();
+        ui.on_wake();
+        assert!(token.stale_link());
+        assert!(!ui.exit_prompt && ui.pairing().is_none());
+        wait(&mut ui);
+        assert!(ui.library.hosts.list().is_empty());
+        assert!(ui.wake_host.is_none() && ui.take_action().is_none());
+    }
+
+    #[test]
+    fn wake_retries_back_off_and_require_manual_retry_after_the_limit() {
+        let home = Home::new("wake-backoff");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            address: "192.168.1.10".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let id = ui.library.hosts.list()[0].credential_id();
+        ui.wake_host = Some(Box::new(wake::Wake::new(0, id)));
+        ui.network([192, 168, 1, 4], [255, 255, 255, 0]);
+        let mut now = Instant::now();
+        for delay in [2, 5, 10, 20, 0] {
+            assert!(ui.reconnect_after_wake(now));
+            // This fixture deliberately has no pin. It cannot pair or launch.
+            wait(&mut ui);
+            assert!(ui.pending.is_none() && ui.take_action().is_none());
+            assert!(ui.wake_host.is_some());
+            ui.wake_failed(now);
+            if delay != 0 {
+                now += Duration::from_secs(delay);
+                assert!(!ui.reconnect_after_wake(now - Duration::from_millis(1)));
+            }
+        }
+        assert!(ui.message.contains("Y  Retry"));
+        assert!(!ui.reconnect_after_wake(now + Duration::from_secs(300)));
+        ui.input(Y).unwrap();
+        assert!(ui.reconnect_after_wake(now));
+        ui.input(B).unwrap();
+        assert!(ui.wake_host.is_none());
+        ui.stop_worker();
+        assert!(ui.apps.is_none() && ui.take_action().is_none());
+    }
+
+    #[cfg(feature = "switch-usb-probe")]
+    #[test]
+    fn wake_on_usb_waits_for_the_cable_even_with_wifi() {
+        let home = Home::new("wake-usb");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            address: "usb-missing.invalid".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let mut wake = wake::Wake::new(0, ui.library.hosts.list()[0].credential_id());
+        wake.usb = true;
+        ui.wake_host = Some(Box::new(wake));
+        for _ in 0..8 {
+            ui.network([192, 168, 1, 7], [255, 255, 255, 0]);
+            ui.poll();
+            assert!(ui.message.contains("Waiting for Aria Link"));
+            assert!(ui.pending.is_none());
+        }
+        ui.input(B).unwrap();
+        assert!(!ui.reconnecting());
+    }
+
+    #[test]
+    fn wake_waits_for_network_but_never_retargets_or_overrides_navigation() {
+        let home = Home::new("wake-route");
+        let mut ui = home.open();
+        ui.apply(Reply::Found(Host {
+            address: "192.168.1.10".into(),
+            ..Default::default()
+        }))
+        .unwrap();
+        ui.network([0; 4], [0; 4]);
+        let id = ui.library.hosts.list()[0].credential_id();
+        ui.wake_host = Some(Box::new(wake::Wake::new(0, id.clone())));
+        assert!(!ui.poll());
+        ui.network([0; 4], [0; 4]);
+        assert!(ui.poll());
+        assert!(ui.wake_host.is_some() && ui.pending.is_none());
+        ui.input(B).unwrap();
+        assert!(ui.wake_host.is_none());
+        ui.wake_host = Some(Box::new(wake::Wake::new(0, id)));
+        ui.library.forget(0).unwrap();
+        ui.network([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(ui.poll());
+        assert!(ui.wake_host.is_none() && ui.pending.is_none());
     }
 
     #[test]
@@ -3984,7 +4238,16 @@ mod tests {
                 }
                 respond(tls(), "serverinfo", &data);
                 match round {
-                    0 | 2 => respond(
+                    0 => {
+                        let catalog = apps.replace("</App>", "<UUID>replacement</UUID></App>");
+                        respond(tls(), "applist", &catalog);
+                        // Sleep then wake: authenticated reads only. A launch,
+                        // resume or cancel request fails the fixture.
+                        respond(accept(&http), "serverinfo", &data);
+                        respond(tls(), "serverinfo", &data);
+                        respond(tls(), "applist", &catalog);
+                    }
+                    2 => respond(
                         tls(),
                         "applist",
                         &apps.replace("</App>", "<UUID>replacement</UUID></App>"),
@@ -4077,6 +4340,54 @@ mod tests {
         assert!(!launch.needs_video_window(true));
         assert!(!launch.needs_video_window(false));
         drop(launch);
+        ui.on_wake();
+        assert!(ui.network_available());
+        assert!(!ui.poll(), "never reconnect using pre-sleep Wi-Fi");
+        ui.network([0; 4], [0; 4]);
+        assert!(ui.apps.is_none() && ui.reconnecting());
+        let later = Instant::now() + Duration::from_secs(180);
+        assert!(!ui.reconnect_after_wake(later));
+        assert!(ui.pending.is_none());
+        if let Some(dir) = std::env::var_os("ARIA_TEST_PREVIEWS") {
+            use artemis_display::{Frame, Mode, Renderer};
+            let waiting = ui.message.clone();
+            for (mode, name, message) in [
+                (Mode::Handheld, "wake-720.png", waiting.as_str()),
+                (Mode::Docked, "wake-1080.png", waiting.as_str()),
+                (
+                    Mode::Handheld,
+                    "wake-failed-720.png",
+                    "Host unavailable.    Y  Retry    B  Cancel",
+                ),
+                (
+                    Mode::Handheld,
+                    "quit-first-720.png",
+                    "Another app is running. Press - to quit it first.",
+                ),
+            ] {
+                ui.message = message.into();
+                let mut frame = Frame::new(mode);
+                Renderer::default().draw(&mut frame, &ui.graphical_page());
+                frame
+                    .write_png(fs::File::create(Path::new(&dir).join(name)).unwrap())
+                    .unwrap();
+            }
+            ui.message = waiting;
+        }
+        // Leading with the key is what draws it as a button glyph.
+        assert_eq!(ui.page().footer, "B  Cancel       Waiting for Wi-Fi...");
+        assert!(ui.page().rows.iter().all(|row| !row.running));
+        ui.input(A).unwrap();
+        assert!(ui.take_action().is_none());
+        assert!(!ui.poll());
+        ui.network([127, 0, 0, 1], [255, 0, 0, 0]);
+        assert!(ui.poll());
+        assert!(ui
+            .page()
+            .footer
+            .starts_with("B  Cancel       Connecting to "));
+        wait(&mut ui);
+        assert!(ui.wake_host.is_none() && ui.take_action().is_none());
         assert!(ui.render().contains("Resume"), "{}", ui.render());
         ui.input(X).unwrap();
         assert!(home.open().library.hosts.list()[0].is_favorite(7));

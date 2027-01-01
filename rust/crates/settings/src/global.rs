@@ -55,10 +55,6 @@ pub struct GlobalSettings {
     /// Allow Switch to skip a decoded frame to catch up after sustained display backlog.
     #[serde(rename = "rust_auto_display_queue_recovery")]
     pub auto_display_queue_recovery: bool,
-    /// Align Switch pacing with the display's VSync. Device-wide, so stream
-    /// profiles cannot override it.
-    #[serde(rename = "rust_vsync_aligned_pacing")]
-    pub vsync_aligned_pacing: bool,
     pub stream_encryption: bool,
     pub click_by_tap: bool,
     pub wireguard_enabled: bool,
@@ -88,6 +84,8 @@ pub struct GlobalSettings {
     pub host_device_os: HostDeviceOs,
     pub write_log: bool,
     pub record_diag_logs: bool,
+    #[serde(rename = "rust_pinch_to_zoom")]
+    pub pinch_to_zoom: bool,
     pub disable_overlay_swipe: bool,
     pub overlay_hold_time: i32,
     pub mouse_input_hold_time: i32,
@@ -122,7 +120,6 @@ impl Default for GlobalSettings {
             disable_triple_buffer: false,
             early_image_acquisition: true,
             auto_display_queue_recovery: true,
-            vsync_aligned_pacing: Self::DEFAULT_VSYNC_ALIGNED_PACING,
             stream_encryption: false,
             click_by_tap: false,
             wireguard_enabled: false,
@@ -148,6 +145,7 @@ impl Default for GlobalSettings {
             host_device_os: HostDeviceOs::Windows,
             write_log: false,
             record_diag_logs: false,
+            pinch_to_zoom: false,
             disable_overlay_swipe: false,
             overlay_hold_time: 0,
             mouse_input_hold_time: 0,
@@ -167,9 +165,6 @@ impl Default for GlobalSettings {
 }
 
 impl GlobalSettings {
-    /// For new installs, files without the key and the default shown in menus.
-    pub const DEFAULT_VSYNC_ALIGNED_PACING: bool = true;
-
     pub fn normalize(&mut self) {
         self.pairing_name = self.pairing_name.trim().to_owned();
         if self.pairing_name.chars().count() > 32 || self.pairing_name.contains(char::is_control) {
