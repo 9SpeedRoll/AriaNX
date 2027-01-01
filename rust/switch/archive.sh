@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 source switch/toolchain.sh
 target=aarch64-nintendo-switch-newlib
 source switch/options.sh
+# Standalone archive builds are for development. Packaging passes its own choice.
+ARTEMIS_SWITCH_ITERATE=${ARTEMIS_SWITCH_ITERATE:-1}
 switch_options 0 "$@"
 manifest=crates/client/Cargo.toml
 if [[ $lib == artemis_probe ]]; then manifest=switch/probe/Cargo.toml; fi
@@ -50,6 +52,9 @@ export __CARGO_TESTS_ONLY_SRC_ROOT
 __CARGO_TESTS_ONLY_SRC_ROOT=$(native_path "$std/library")
 export CARGO_TARGET_AARCH64_NINTENDO_SWITCH_NEWLIB_RUSTFLAGS='-Ctarget-cpu=cortex-a57 --cfg=getrandom_backend="custom" --cfg=chacha20_force_neon'
 out="$cache/target"
+# Staging preserves timestamps and the ABI generator rewrites identical files.
+# This nightly requires both options to compare the actual input bytes.
+freshness=(-Zchecksum-freshness --config 'build.fingerprint="content"')
 if [[ ${ARTEMIS_CHECK_ABI:-0} == 1 ]]; then
     # Check the same patched sources as std, isolated from application dependencies.
     mkdir -p "$std/abi"
@@ -65,7 +70,7 @@ path = "abi.rs"
 libc = { path = "../switch/patches/libc-0.2.191", default-features = false }
 EOF
     perl switch/abi.pl "$cache/abi.bin" > "$std/abi/abi.rs"
-    rustup run "$nightly" cargo check -Zbuild-std=core -Zjson-target-spec \
+    rustup run "$nightly" cargo check "${freshness[@]}" -Zbuild-std=core -Zjson-target-spec \
         --manifest-path "$(native_path "$std/abi/Cargo.toml")" --release \
         --target "$(native_path "$std/switch/$target.json")" --target-dir "$(native_path "$out")"
 fi
@@ -130,13 +135,9 @@ if grep -q '^libc v' <<< "$deps"; then
     echo "Target dependencies include stock libc. Use the Switch ABI for this dependency first." >&2
     exit 1
 fi
-# Staging preserves source timestamps. A build still running when a newer
-# revision is checked out can otherwise make that revision look older than
-# the cached library. This nightly keeps mtime fingerprints unless both the
-# unstable flag and the content fingerprint setting are specified.
-rustup run "$nightly" cargo build "${args[@]}" --lib --release \
-    -Zchecksum-freshness --config 'build.fingerprint="content"' -Zbuild-std=std,panic_abort \
+rustup run "$nightly" cargo build "${args[@]}" --lib --profile "$archive_profile" \
+    "${freshness[@]}" -Zbuild-std=std,panic_abort \
     --target-dir "$(native_path "$out")"
-archive="$out/$target/release/lib$lib.a"
+archive="$out/$target/$archive_profile/lib$lib.a"
 test -s "$archive"
 echo "Built $(native_path "$archive")"

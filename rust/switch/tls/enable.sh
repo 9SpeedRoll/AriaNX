@@ -23,7 +23,14 @@ enable_switch_tls() {
 
     # The SDK fork supports AArch64 Horizon. Route only its Switch entropy
     # through the client's libnx csrng provider, never the 3DS libc backend.
-    stage=$(mktemp -d "$cache/tls-XXXXXXXX")
+    # Keep paths stable for incremental rustc. Only remove a directory we
+    # created ourselves. Concurrent builds get their own private snapshot.
+    stage="$cache/tls-app"
+    if ! mkdir "$stage" 2>/dev/null; then
+        stage=$(mktemp -d "$cache/tls-XXXXXXXX")
+    fi
+    readonly tls_stage="$stage"
+    trap 'rm -rf -- "${tls_stage:?}"' EXIT
     # Keep this workspace separate. A global resolver.lockfile-path also
     # changes dependency resolution for nightly's -Zbuild-std.
     # The patched crate has a stable absolute path so Cargo can reuse ring.

@@ -3,5 +3,13 @@ resolver = "2"
 members = ["crates/*"]
 
 [profile.release]
+opt-level = 3
 panic = "abort"
 lto = "thin"
+
+# Local iteration only. Avoid re-optimizing dependencies at each staticlib link.
+[profile.iterate]
+inherits = "release"
+lto = "off"
+incremental = true
+opt-level = 1

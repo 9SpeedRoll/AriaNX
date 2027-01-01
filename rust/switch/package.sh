@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./options.sh
-switch_options 1 "$@"
+package_options "$@"
 version=$(tr -d '\r\n' < ../VERSION)
 name=AriaNX
 title="AriaNX"
@@ -22,7 +22,7 @@ nx="$DEVKITPRO/libnx"
 dk="$DEVKITPRO/devkitA64"
 arm="${ARTEMIS_ARM_BIN:-$dk/bin}/aarch64-none-elf"
 tools="$DEVKITPRO/tools/bin"
-archive="build/target/aarch64-nintendo-switch-newlib/release/lib$lib.a"
+archive="build/target/aarch64-nintendo-switch-newlib/$archive_profile/lib$lib.a"
 out="build/$name"
 mkdir -p build
 cflags=(-O2 -Wall -Wextra -Werror -fPIE -march=armv8-a+crc+crypto -D__SWITCH__ "-I$nx/include")

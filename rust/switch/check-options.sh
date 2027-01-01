@@ -56,6 +56,22 @@ unset ARTEMIS_SWITCH_TLS ARTEMIS_SWITCH_MEDIA ARTEMIS_SWITCH_REMOTE ARTEMIS_SWIT
 unset ARTEMIS_GPU_OVERLAP ARTEMIS_ADAPTIVE_RESERVE ARTEMIS_QUEUED_PREP ARTEMIS_STREAM_STARTUP
 unset ARTEMIS_PRIVATE_TESTS ARTEMIS_DISPLAY_SWEEP ARTEMIS_ROTATION_TRIAL
 unset ARTEMIS_DISPLAY_CLOCK ARTEMIS_IN_PLACE
+unset ARTEMIS_SWITCH_ITERATE
+(
+    switch_options 1
+    [[ $archive_profile == release ]]
+    ARTEMIS_SWITCH_ITERATE=1 switch_options 1
+    [[ $archive_profile == iterate ]]
+    ARTEMIS_SWITCH_ITERATE=1 switch_options 1 --probe
+    [[ $archive_profile == release ]]
+    export ARTEMIS_SWITCH_ITERATE=1 CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+    package_options
+    [[ $archive_profile == release && $ARTEMIS_SWITCH_ITERATE == 0 ]]
+    [[ $CARGO_PROFILE_RELEASE_OPT_LEVEL == 3 ]]
+    # The nested archive process must inherit the same choice as the linker.
+    bash -eu -c '[[ $ARTEMIS_SWITCH_ITERATE == 0 && $CARGO_PROFILE_RELEASE_OPT_LEVEL == 3 ]]'
+)
+ARTEMIS_SWITCH_ITERATE=invalid check 2 1
 ARTEMIS_DISPLAY_CLOCK=invalid check 2 1
 ARTEMIS_DISPLAY_CLOCK='' check 2 1
 (

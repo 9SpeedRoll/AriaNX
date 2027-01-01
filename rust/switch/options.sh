@@ -27,8 +27,15 @@ check_private_usb_version() {
     return 1
 }
 
+# Never let an interactive shell's iteration settings leak into a package.
+package_options() {
+    export ARTEMIS_SWITCH_ITERATE=0 CARGO_PROFILE_RELEASE_OPT_LEVEL=3
+    switch_options 1 "$@"
+}
+
 switch_options() {
     local media_default=$1 flag
+    archive_profile=release
     shift
     if (( $# == 1 )) && [[ $1 == --probe ]]; then
         # A toolchain probe must never fetch media or VPN dependencies.
@@ -43,6 +50,11 @@ switch_options() {
         return 2
     fi
     lib=artemis_client
+    case ${ARTEMIS_SWITCH_ITERATE:-0} in
+        0) ;;
+        1) archive_profile=iterate ;;
+        *) echo "ARTEMIS_SWITCH_ITERATE must be 0 or 1" >&2; return 2 ;;
+    esac
     export ARTEMIS_SWITCH_TLS=${ARTEMIS_SWITCH_TLS-1}
     export ARTEMIS_SWITCH_MEDIA=${ARTEMIS_SWITCH_MEDIA-$media_default}
     # Resolve once for native VI wrappers and the Rust archive. The in-place
