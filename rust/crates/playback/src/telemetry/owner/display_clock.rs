@@ -107,7 +107,8 @@ impl DisplayClock {
 
     // A decode that arrives after an empty deadline can collide with
     // the next submission. Leave it queued for that slot. Never defer
-    // sparse updates, the first picture after a gap, or late CPU wakes.
+    // filtered streams (which carry a padded 5.5 ms floor), sparse
+    // updates, the first picture after a gap, or late CPU wakes.
     pub(super) fn defer_late_picture(
         &mut self,
         now: Duration,
@@ -115,13 +116,13 @@ impl DisplayClock {
         decoded: Duration,
     ) -> bool {
         let Some(at) = self.due else { return false };
-        // Longer leads can still finish within the refresh. The fixed
-        // guard is calibrated only for the unfiltered minimum budget.
+        // Unfiltered `self.lead` tracks measured GPU p95 + 2.2 ms, pulling `at`
+        // earlier when GPU work rises while leaving ~GUARD of wake slack. Only
+        // `self.filtered` adds artificial lead padding.
         // The decoder can wake an empty owner after the deadline
         // without any intervening poll. A picture ready before the
         // deadline instead indicates a late CPU wake.
         if !self.filtered
-            && self.lead <= Self::LEAD
             && decoded > at
             && decoded <= now
             && now > at + Self::GUARD
@@ -203,9 +204,9 @@ mod tests {
         c.filtered = true;
         assert!(!c.defer_late_picture(at + us(551), period, at + us(551)));
         c.filtered = false;
-        c.lead = us(4000);
-        assert!(!c.defer_late_picture(at + us(551), period, at + us(551)));
-        c.lead = us(3200);
+        // Higher measured GPU time on an unfiltered stream pulls `at` earlier
+        // rather than adding free slack, so late decodes must still defer.
+        c.lead = us(3268);
         assert!(c.defer_late_picture(at + us(551), period, at + us(551)));
         assert_eq!(c.due, Some(at + period));
         assert_eq!(c.selected, 1);
