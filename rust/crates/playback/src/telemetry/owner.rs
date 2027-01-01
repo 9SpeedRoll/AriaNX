@@ -386,7 +386,10 @@ impl Owner {
     fn prepare_due(&self, platform: Platform) -> Duration {
         let due = self.picture_due();
         if !cfg!(feature = "switch-queued-prep")
-            || self.queue.as_ref().is_none_or(|q| !self.switch_60(platform, q.source_fps))
+            || self
+                .queue
+                .as_ref()
+                .is_none_or(|q| !self.switch_60(platform, q.source_fps))
             || self.prepared_due == Some(due)
         {
             return due;
@@ -468,7 +471,8 @@ impl Owner {
         ready_at: Option<Duration>,
     ) -> bool {
         if platform == Platform::Switch && self.clock.due.is_some() {
-            if queued && self.period == PERIOD_60
+            if queued
+                && self.period == PERIOD_60
                 && decoded.is_some_and(|at| self.clock.defer_late_picture(now, self.period, at))
             {
                 return false;
@@ -507,8 +511,7 @@ impl Owner {
             // that slot at 60/60 without enabling early acquisition above 720p.
             #[cfg(any(windows, target_os = "linux"))]
             if self.event_wake {
-                return q.desktop_wake
-                    || (q.source_fps == 60 && self.period == PERIOD_60);
+                return q.desktop_wake || (q.source_fps == 60 && self.period == PERIOD_60);
             }
             self.interactive && q.desktop_wake
         });

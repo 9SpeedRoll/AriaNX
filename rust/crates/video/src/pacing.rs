@@ -547,7 +547,8 @@ impl<T> FrameQueue<T> {
                     && self.reserve.as_ref().is_some_and(|r| {
                         r.switch_reserve() && r.expected_singles.is_none() && r.full_rate()
                     })
-                    && (self.adaptive.arrivals.fps == 0.0 || self.adaptive.arrivals.fps >= FAST_SOURCE_FPS)));
+                    && (self.adaptive.arrivals.fps == 0.0
+                        || self.adaptive.arrivals.fps >= FAST_SOURCE_FPS)));
         (eligible && first.measured).then_some(first.timing.decode_done)
     }
 
@@ -862,8 +863,10 @@ impl Reserve {
     // Preserve full-rate reserves and the half-rate lock. Without
     // stamps rely on the draw's measured age and a ready successor.
     fn changing_rate(&self) -> bool {
-        !self.full_rate() && self.expected_singles != Some(0)
-            && self.latest_step()
+        !self.full_rate()
+            && self.expected_singles != Some(0)
+            && self
+                .latest_step()
                 .is_none_or(|step| (Self::FULL_RATE_EDGE..Self::HALF_RATE_START).contains(&step))
     }
 
@@ -1009,9 +1012,9 @@ impl Reserve {
     fn full_rate(&self) -> bool {
         // Host catch-up can briefly run at twice the stream rate. Keep the
         // slow edge at 2% so a 58 fps game still gets its scheduled holds.
-        self.rtp[0]
-            .zip(self.rtp[4])
-            .is_some_and(|(first, last)| (4 * 750..=4 * Self::FULL_RATE_EDGE).contains(&last.wrapping_sub(first)))
+        self.rtp[0].zip(self.rtp[4]).is_some_and(|(first, last)| {
+            (4 * 750..=4 * Self::FULL_RATE_EDGE).contains(&last.wrapping_sub(first))
+        })
     }
 
     // Returns true when the arrival estimate must restart independently
