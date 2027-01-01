@@ -94,9 +94,11 @@ pub(crate) fn tcp_diagnostics() -> String {
 #[allow(dead_code)]
 pub(crate) fn udp_stats() -> Option<UdpStats> {
     DEVICE.try_lock().ok().and_then(|state| {
-        state
-            .as_ref()
-            .map(|relay| relay.failure_udp.unwrap_or_else(|| relay.device.udp_stats()))
+        state.as_ref().map(|relay| {
+            relay
+                .failure_udp
+                .unwrap_or_else(|| relay.device.udp_stats())
+        })
     })
 }
 
@@ -105,7 +107,9 @@ pub(crate) fn udp_diagnostics() -> String {
     // Never wait on a socket operation. Copy only counters before formatting.
     let stats = match DEVICE.try_lock() {
         Ok(state) => match state.as_ref() {
-            Some(relay) => relay.failure_udp.unwrap_or_else(|| relay.device.udp_stats()),
+            Some(relay) => relay
+                .failure_udp
+                .unwrap_or_else(|| relay.device.udp_stats()),
             None => return "UDP off".into(),
         },
         Err(_) => return "UDP busy".into(),

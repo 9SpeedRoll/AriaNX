@@ -661,8 +661,16 @@ fn video_rtp_sequence_tracker_isolates_gaps_wrap_and_ignores_pings() {
     assert_eq!(sw.video_rtp_gaps, 2);
     #[cfg(windows)]
     {
-        assert!(pc.video_rcvbuf >= 512 * 1024, "pc rcvbuf={}", pc.video_rcvbuf);
-        assert!(sw.video_sndbuf >= 512 * 1024, "sw sndbuf={}", sw.video_sndbuf);
+        assert!(
+            pc.video_rcvbuf >= 512 * 1024,
+            "pc rcvbuf={}",
+            pc.video_rcvbuf
+        );
+        assert!(
+            sw.video_sndbuf >= 512 * 1024,
+            "sw sndbuf={}",
+            sw.video_sndbuf
+        );
     }
 
     // Idle open TCP stream must NOT reduce video packing below 15 packets.

@@ -420,13 +420,18 @@ fn cancellable_browser_status_uses_one_localized_back_action() {
             format!(
                 "B  {}       {}",
                 c.frontend("Cancel"),
-                c.frontend("Connecting to {host}...").replace("{host}", "My PC")
+                c.frontend("Connecting to {host}...")
+                    .replace("{host}", "My PC")
             ),
             "{code}"
         );
         assert!(page.footer.contains("My PC"), "{code}: {}", page.footer);
         if c.code() != "en-US" {
-            assert!(!page.footer.contains("Connecting to "), "{code}: {}", page.footer);
+            assert!(
+                !page.footer.contains("Connecting to "),
+                "{code}: {}",
+                page.footer
+            );
         }
         let mut page = b.display(model, "Another app is running. Press - to quit it first.");
         host(&c, &b, model, &mut page);

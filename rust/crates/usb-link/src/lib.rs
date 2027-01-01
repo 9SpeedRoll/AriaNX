@@ -1114,9 +1114,7 @@ impl Relay {
         // 317-byte tail. Never reserve for idle or still-connecting sockets.
         let tcp_readable = ready.accurate()
             && self.streams.iter().enumerate().any(|(idx, s)| {
-                matches!(s.socket, Socket::Ready(_))
-                    && !s.eof
-                    && ready.stream(idx).unwrap_or(false)
+                matches!(s.socket, Socket::Ready(_)) && !s.eof && ready.stream(idx).unwrap_or(false)
             });
         let video_reserve = if tcp_readable { 4096 } else { 0 };
         let mut batch: u16 = 0;
