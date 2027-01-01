@@ -66,7 +66,7 @@ Use the D-pad or stick to move, **A** to select and **B** to go back with defaul
 
 **Aria Dark** is the new default. Open **Settings → General → Theme** to preview **Aria Light**, **Pink**, **Switch Light** or **Switch Dark**. Press **+** to save. Upgrading keeps your saved theme, including Borealis Grey under its new name, Switch Light.
 
-For live graphs and benchmarks, enable **Settings → Performance → Performance overlay → Show Performance tab** and press **+** to save. During a stream, open the stream menu and select **Performance**. The tab is off by default and works with Developer Options off.
+For live graphs and benchmarks, enable **Settings → Video & Performance → Performance overlay → Show Performance tab** and press **+** to save. During a stream, open the stream menu and select **Performance**. The tab is off by default and works with Developer Options off.
 
 In the same settings section, turn on **Show FPS and latency** to see the transport round trip and host processing time separately. Choose **FPS position** to move the badge.
 
@@ -85,7 +85,7 @@ We’ve extensively tested **H.264 and H.265 (HEVC)** on the Rust port for Ninte
 **On Switch Wi-Fi, aim for around 10 Mbps.** AriaNX supports higher bitrates, but the Switch's built-in Wi-Fi can struggle with bursts of video traffic. For higher bitrates, use a USB Ethernet adapter and raise the bitrate gradually.
 
 - Use **Balanced** for general play. Try **Low Latency** for faster input response or **Smooth** for steadier movement.
-- Use **Settings → Performance → Performance profile** for network presets. Some options depend on a matching external NX module. Use **Custom** to adjust individual controls.
+- Use **Settings → Video & Performance → Performance profile** for network presets. Some options depend on a matching external NX module. Use **Custom** to adjust individual controls.
 - **Compare all 4 modes** in the Performance tab benchmarks the pacing presets. Private builds with `ARTEMIS_PRIVATE_TESTS=1` also offer **Combination Test** on a paired host. Press **B** to stop it. The host application can stay open.
 - Host extensions depend on the PC software and permissions. HDR support is specific to Vibepollo. Start with SDR when troubleshooting.
 
