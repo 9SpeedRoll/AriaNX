@@ -71,8 +71,10 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
     }
     page.footer = if let Some(message) = page.footer.strip_prefix("B  Back       ") {
         let message = if message == "Another app is running. Press \u{e0f0} to quit it first." {
-            status(c, "Another app is running. Press - to quit it first.")
-                .replace(" - ", " \u{e0f0} ")
+            replace_minus_glyph(&status(
+                c,
+                "Another app is running. Press - to quit it first.",
+            ))
         } else {
             status(c, message)
         };
@@ -155,7 +157,33 @@ pub fn host(c: &Catalog, b: &Browser, m: Model<'_>, page: &mut Page) {
     }
 }
 
+fn replace_minus_glyph(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len() + 2);
+    for (i, ch) in text.char_indices() {
+        if ch == '-'
+            && !(i > 0
+                && bytes[i - 1].is_ascii_alphanumeric()
+                && bytes.get(i + 1).is_some_and(u8::is_ascii_alphanumeric))
+        {
+            out.push('\u{e0f0}');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn cancel_task(c: &Catalog, task: &str) -> String {
+    if let Some(host) = task
+        .strip_prefix("Connecting to ")
+        .and_then(|s| s.strip_suffix("..."))
+        .filter(|s| !s.is_empty())
+    {
+        return c
+            .frontend("Connecting to {host}...")
+            .replace("{host}", host);
+    }
     if let Some(progress) = task.strip_prefix("Checking connection... ").filter(|rest| {
         rest.split_once(" / ").is_some_and(|(a, b)| {
             !a.is_empty()
