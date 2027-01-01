@@ -593,25 +593,52 @@ fn video_rtp_sequence_tracker_isolates_gaps_wrap_and_ignores_pings() {
     }
 
     let mut tracker = RtpSeqTracker::default();
-    assert_eq!(tracker.observe(b"PING"), (false, 0));
-    assert_eq!(tracker.observe(&[0u8; 20]), (false, 0));
+    assert_eq!(tracker.observe(b"PING"), (0, 0));
+    assert_eq!(tracker.observe(&[0u8; 20]), (0, 0));
+
+    // Encrypted video IVs (including frame 144's 0x00000090 LE counter and
+    // random 0x90 0x00 collisions) must never arm or emit bogus gaps.
+    let mut enc_frame_144 = [0u8; 64];
+    enc_frame_144[0] = 0x90;
+    for _ in 0..10 {
+        assert_eq!(tracker.observe(&enc_frame_144), (0, 0));
+    }
+    let enc_random = [0x11u8; 64];
+    assert_eq!(tracker.observe(&rtp(100)), (0, 0));
+    assert_eq!(tracker.observe(&rtp(101)), (0, 0));
+    assert_eq!(tracker.observe(&enc_random), (0, 0));
+    assert_eq!(tracker.observe(&rtp(102)), (0, 0)); // candidate was cleared
+    tracker.reset();
 
     // In-order across u16 wraparound + minor out-of-order within 63 slots -> 0 gaps.
+    let mut total_pkts = 0;
     let mut total_gaps = 0;
-    for seq in [65534u16, 65535, 1, 0, 2, 3] {
-        let (ok, g) = tracker.observe(&rtp(seq));
-        assert!(ok);
+    for seq in [65534u16, 65535, 0, 2, 1, 3] {
+        let (p, g) = tracker.observe(&rtp(seq));
+        total_pkts += p;
         total_gaps += g;
     }
+    assert_eq!(total_pkts, 6);
     assert_eq!(total_gaps, 0);
+
+    // Mid-stream SS_PING keepalive must not reset tracking.
+    assert_eq!(tracker.observe(&[0u8; 20]), (0, 0));
 
     // Drop seq 4 and 5, then advance past the 64-slot window -> exactly 2 gaps.
     for seq in 6u16..75 {
-        let (ok, g) = tracker.observe(&rtp(seq));
-        assert!(ok);
+        let (_, g) = tracker.observe(&rtp(seq));
         total_gaps += g;
     }
     assert_eq!(total_gaps, 2);
+
+    // Rapid stream restart (<2 s) to a new random sequence space re-locks in
+    // 3 packets with 0 bogus gaps, and still detects later loss in the new stream.
+    let mut restart_gaps = 0;
+    for seq in (40_000u16..40_080).filter(|&s| s != 40_005) {
+        let (_, g) = tracker.observe(&rtp(seq));
+        restart_gaps += g;
+    }
+    assert_eq!(restart_gaps, 1);
 
     // End-to-end through Relay: PC ingress & Switch delivery both see the gap,
     // and Windows socket buffer grants are read back on video lane 0.
@@ -637,6 +664,23 @@ fn video_rtp_sequence_tracker_isolates_gaps_wrap_and_ignores_pings() {
         assert!(pc.video_rcvbuf >= 512 * 1024, "pc rcvbuf={}", pc.video_rcvbuf);
         assert!(sw.video_sndbuf >= 512 * 1024, "sw sndbuf={}", sw.video_sndbuf);
     }
+
+    // Idle open TCP stream must NOT reduce video packing below 15 packets.
+    let server = pair.server(0);
+    let _client = pair.client(0);
+    let _host = pair.until(|_| server.accept().ok().map(|v| v.0));
+    pair.until(|p| {
+        let s = p.pc.relay.streams.first()?;
+        matches!(s.socket, Socket::Ready(_)).then_some(())
+    });
+    let packed_before = pair.pc.udp_stats().packed_datagrams;
+    for _ in 0..20 {
+        encoder.send(&[0x33u8; 1064]).unwrap();
+    }
+    pair.exchange();
+    assert_eq!(pair.pc.udp_stats().packed_datagrams - packed_before, 15);
+    let mut drain = [0u8; 2048];
+    while video.recv_from(&mut drain).is_ok() {}
 
     // Missing peer is counted separately from transport errors.
     let dev = &mut pair.sw.session.as_mut().unwrap().relay;

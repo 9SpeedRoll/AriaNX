@@ -76,9 +76,9 @@ impl UdpStats {
         }
     }
     fn observe_video_rtp(&mut self, tracker: &mut RtpSeqTracker, bytes: &[u8]) {
-        let (is_rtp, missing) = tracker.observe(bytes);
-        if is_rtp {
-            self.video_rtp_packets = self.video_rtp_packets.wrapping_add(1);
+        let (counted, missing) = tracker.observe(bytes);
+        if counted > 0 {
+            self.video_rtp_packets = self.video_rtp_packets.wrapping_add(counted);
             if missing > 0 {
                 self.video_rtp_gaps = self.video_rtp_gaps.wrapping_add(missing);
             }
@@ -95,31 +95,82 @@ impl UdpStats {
 // 64-slot sliding sequence bitmap matching rust/switch/deps/video_loss.h.
 // Tracks unencrypted GameStream/Sunshine/Apollo/Rubylight video RTP packets
 // (16-byte extended RTP header + 16-byte NV_VIDEO_PACKET) without buffering.
+// Requires 3 sequential packets to arm (avoiding false hits on encrypted video
+// IVs) and re-locks on 3 consecutive packets from a new sequence space
+// (avoiding bogus gaps or blindness across rapid <2 s stream restarts).
 #[derive(Clone, Copy, Debug, Default)]
 struct RtpSeqTracker {
     seen: u64,
     next: u16,
-    started: bool,
+    armed: bool,
+    cand_seq: u16,
+    cand_run: u8,
+    non_rtp_run: u8,
 }
 
 impl RtpSeqTracker {
+    const LOCK_PACKETS: u8 = 3;
+    const LOCK_MAX_STEP: u16 = 16;
+    const RESYNC_MIN_OFFSET: u16 = 2048;
+
     fn reset(&mut self) {
         *self = Self::default();
     }
 
-    fn observe(&mut self, bytes: &[u8]) -> (bool, u32) {
-        if bytes.len() < 32 || bytes[0] != 0x90 || bytes[1] != 0 {
-            return (false, 0);
+    fn advance_candidate(&mut self, seq: u16) -> bool {
+        if self.cand_run > 0 {
+            let step = seq.wrapping_sub(self.cand_seq);
+            if (1..=Self::LOCK_MAX_STEP).contains(&step) {
+                self.cand_seq = seq;
+                self.cand_run += 1;
+                return self.cand_run >= Self::LOCK_PACKETS;
+            }
         }
+        self.cand_seq = seq;
+        self.cand_run = 1;
+        false
+    }
+
+    fn observe(&mut self, bytes: &[u8]) -> (u32, u32) {
+        // Ignore short pings (4 B "PING", 20 B SS_PING) without disturbing lock.
+        if bytes.len() < 32 {
+            return (0, 0);
+        }
+        if bytes[0] != 0x90 || bytes[1] != 0 {
+            // Encrypted video (ENC_VIDEO_HEADER) or non-RTP payload.
+            self.cand_run = 0;
+            if self.armed {
+                self.non_rtp_run = self.non_rtp_run.saturating_add(1);
+                if self.non_rtp_run >= 8 {
+                    self.reset();
+                }
+            }
+            return (0, 0);
+        }
+        self.non_rtp_run = 0;
         let seq = u16::from_be_bytes([bytes[2], bytes[3]]);
-        if !self.started {
-            self.started = true;
-            self.next = seq;
+        if !self.armed {
+            if self.advance_candidate(seq) {
+                self.armed = true;
+                self.seen = 0;
+                self.next = seq.wrapping_add(1);
+                self.cand_run = 0;
+                return (u32::from(Self::LOCK_PACKETS), 0);
+            }
+            return (0, 0);
         }
         let offset = seq.wrapping_sub(self.next);
-        if offset >= 0x8000 {
-            return (true, 0);
+        if offset >= Self::RESYNC_MIN_OFFSET {
+            // Either a late/stale packet or a new stream's random 16-bit base.
+            // Re-lock cleanly if 3 consecutive packets advance from the new base.
+            if self.advance_candidate(seq) {
+                self.seen = 0;
+                self.next = seq.wrapping_add(1);
+                self.cand_run = 0;
+            }
+            return (1, 0);
         }
+        self.cand_run = 0;
         let mut missing = 0u32;
         let mut off = offset as u32;
         if off >= 64 {
@@ -139,7 +190,7 @@ impl RtpSeqTracker {
             self.next = self.next.wrapping_add(1);
             self.seen >>= 1;
         }
-        (true, missing)
+        (1, missing)
     }
 }
 
@@ -341,9 +392,10 @@ fn accept_result(
 }
 
 // Match the Tailscale relay's Horizon workaround. Even a nonblocking
-// accept/recv can stall libnx. Poll all sockets in a single BSD request.
-// Exercise the same snapshot and drain logic with WSAPoll in Windows tests.
-#[cfg(any(target_os = "horizon", all(test, windows)))]
+// accept/recv can stall libnx. Poll all sockets in a single BSD request, and
+// use WSAPoll on Windows (both production and tests) so TCP readiness checks
+// and video burst reserves reflect actual socket readability.
+#[cfg(any(target_os = "horizon", windows))]
 mod readiness {
     use super::*;
     #[cfg(target_os = "horizon")]
@@ -483,6 +535,9 @@ mod readiness {
             poll.push(0, fd(socket));
             poll.run()?.check(0)
         }
+        pub(super) fn accurate(&self) -> bool {
+            true
+        }
         pub(super) fn pending(listener: &TcpListener) -> Result<bool> {
             let mut poll = Poll::default();
             poll.push(0, fd(listener));
@@ -490,16 +545,19 @@ mod readiness {
         }
     }
 }
-#[cfg(any(target_os = "horizon", all(test, windows)))]
+#[cfg(any(target_os = "horizon", windows))]
 use readiness::Readiness;
 
-// Desktop sockets return WouldBlock directly.
-#[cfg(not(any(target_os = "horizon", all(test, windows))))]
+// Non-Horizon/non-Windows sockets return WouldBlock directly.
+#[cfg(not(any(target_os = "horizon", windows)))]
 struct Readiness;
-#[cfg(not(any(target_os = "horizon", all(test, windows))))]
+#[cfg(not(any(target_os = "horizon", windows)))]
 impl Readiness {
     fn snapshot(_: &Relay) -> Result<Self> {
         Ok(Self)
+    }
+    fn accurate(&self) -> bool {
+        false
     }
     fn listener(&self, _: usize) -> Result<bool> {
         Ok(true)
@@ -1051,13 +1109,15 @@ impl Relay {
         // Service control and audio ahead of bulk video. Never fragment a datagram.
         // Pack right up to MAX using a 1-datagram-per-lane overflow stash so
         // 1024-byte video bursts fill up to 15 packets (old check packed 12).
-        // When a TCP stream is readable, reserve headroom so video bursts
-        // cannot starve TLS/HTTPS/RTSP down to a 317-byte tail.
-        let tcp_readable = self
-            .streams
-            .iter()
-            .enumerate()
-            .any(|(idx, s)| !s.eof && ready.stream(idx).unwrap_or(false));
+        // When a ready TCP stream actually has data waiting, reserve headroom
+        // so saturated video bursts cannot starve TLS/HTTPS/RTSP down to a
+        // 317-byte tail. Never reserve for idle or still-connecting sockets.
+        let tcp_readable = ready.accurate()
+            && self.streams.iter().enumerate().any(|(idx, s)| {
+                matches!(s.socket, Socket::Ready(_))
+                    && !s.eof
+                    && ready.stream(idx).unwrap_or(false)
+            });
         let video_reserve = if tcp_readable { 4096 } else { 0 };
         let mut batch: u16 = 0;
         for i in [1, 2, 3, 4, 5, 0] {

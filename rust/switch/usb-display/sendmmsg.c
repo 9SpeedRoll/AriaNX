@@ -9,8 +9,9 @@
 #include <switch/runtime/hosversion.h>
 
 // Return the accepted prefix in [0..=count]. Never retry that prefix on a short write.
-// Return -2 on transient EAGAIN/EWOULDBLOCK/EINTR with zero accepted, or -1 if
-// sendmmsg is unavailable or failed with a non-transient error.
+// Return 0 on EAGAIN/EWOULDBLOCK/EINTR with zero accepted (matching tailscale/udp.c)
+// or -1 if sendmmsg is unavailable/failed; caller falls back to send_to() for the
+// remaining suffix to allow VideoRecv to drain and record exact per-datagram errno.
 int artemis_usb_sendmmsg(int fd, uint16_t port, const uint8_t *const *ptrs,
                          const size_t *lens, size_t count) {
     if (count == 0 || count > 16 || !ptrs || !lens || hosversionBefore(7, 0, 0))
@@ -33,12 +34,9 @@ int artemis_usb_sendmmsg(int fd, uint16_t port, const uint8_t *const *ptrs,
         msgs[i].msg_hdr.msg_namelen = sizeof(dst);
     }
     int n = sendmmsg(fd, msgs, (unsigned int)count, MSG_DONTWAIT);
-    if (n < 0) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)
-            return -2;
-        return -1;
-    }
-    if ((size_t)n > count)
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+        return 0;
+    if (n < 0 || (size_t)n > count)
         return -1;
     return n;
 }
@@ -47,7 +45,7 @@ uint32_t artemis_usb_sockbuf(int fd, int send_buf) {
     int val = 0;
     socklen_t len = sizeof(val);
     int opt = send_buf ? SO_SNDBUF : SO_RCVBUF;
-    if (getsockopt(fd, SOL_SOCKET, opt, &val, &len) != 0 || val < 0)
+    if (getsockopt(fd, SOL_SOCKET, opt, &val, &len) != 0 || len != sizeof(val) || val < 0)
         return 0;
     return (uint32_t)val;
 }

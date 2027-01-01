@@ -98,6 +98,7 @@ pub fn run() -> Outcome<()> {
     let mut started = false;
     let mut meter = Meter::new(Instant::now());
     let mut last_udp_events = (0u32, 0u32);
+    let mut last_udp_activity = (0u32, 0u32);
     let mut reported_grants = false;
     let mut last_udp_report: Option<Instant> = None;
     enum Report {
@@ -167,16 +168,20 @@ pub fn run() -> Outcome<()> {
         }
         let udp = host.udp_stats();
         let events = (udp.drop_total(), udp.video_rtp_gaps);
+        let activity = (udp.sent_datagrams, udp.video_rtp_packets);
         let initial_grants = !reported_grants && (udp.video_rcvbuf > 0 || udp.video_sndbuf > 0);
-        if (initial_grants
-            || (events != last_udp_events
-                && last_udp_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))))
+        let event_changed = events != last_udp_events
+            && last_udp_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1));
+        let periodic_active = activity != last_udp_activity
+            && last_udp_report.is_some_and(|t| now.duration_since(t) >= Duration::from_secs(5));
+        if (initial_grants || event_changed || periodic_active)
             && report.try_send(Report::Udp(udp)).is_ok()
         {
             if initial_grants {
                 reported_grants = true;
             }
             last_udp_events = events;
+            last_udp_activity = activity;
             last_udp_report = Some(now);
         }
         // The Switch can send a new OPEN or input in every response.

@@ -66,6 +66,7 @@ static DEVICE: Mutex<Option<Relay>> = Mutex::new(None);
 struct Relay {
     device: Device,
     failure: Option<TcpStats>,
+    failure_udp: Option<UdpStats>,
 }
 
 pub(crate) fn tcp_diagnostics() -> String {
@@ -92,10 +93,11 @@ pub(crate) fn tcp_diagnostics() -> String {
 
 #[allow(dead_code)]
 pub(crate) fn udp_stats() -> Option<UdpStats> {
-    DEVICE
-        .try_lock()
-        .ok()
-        .and_then(|state| state.as_ref().map(|relay| relay.device.udp_stats()))
+    DEVICE.try_lock().ok().and_then(|state| {
+        state
+            .as_ref()
+            .map(|relay| relay.failure_udp.unwrap_or_else(|| relay.device.udp_stats()))
+    })
 }
 
 #[allow(dead_code)]
@@ -103,7 +105,7 @@ pub(crate) fn udp_diagnostics() -> String {
     // Never wait on a socket operation. Copy only counters before formatting.
     let stats = match DEVICE.try_lock() {
         Ok(state) => match state.as_ref() {
-            Some(relay) => relay.device.udp_stats(),
+            Some(relay) => relay.failure_udp.unwrap_or_else(|| relay.device.udp_stats()),
             None => return "UDP off".into(),
         },
         Err(_) => return "UDP busy".into(),
@@ -196,6 +198,7 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
     match relay.device.exchange(data, out) {
         Ok(n) => {
             relay.failure = None;
+            relay.failure_udp = None;
             *SESSION.lock().unwrap() = Ok(relay.device.link());
             n
         }
@@ -211,6 +214,9 @@ unsafe extern "C" fn artemis_link_exchange(bytes: *const u8, len: usize, reply: 
                 }
                 stats
             });
+            relay
+                .failure_udp
+                .get_or_insert_with(|| relay.device.udp_stats());
             *SESSION.lock().unwrap() = Err(errno);
             relay.device.reset();
             0
