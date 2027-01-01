@@ -638,7 +638,11 @@ impl Overlay {
         } else {
             format!("{on} · waiting for VSync")
         };
-        Some(row(Action::DisplayClock, "VSync-aligned pacing", detail))
+        Some(row(
+            Action::DisplayClock,
+            "VSync-aligned pacing (this stream only)",
+            detail,
+        ))
     }
 
     fn in_place_row(&self) -> Option<Row> {

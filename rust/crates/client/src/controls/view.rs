@@ -61,14 +61,11 @@ fn tab_title(page: Page) -> &'static str {
     }
 }
 /// Where a change made from this menu ends up, so a preset is never a guess.
-/// The temporary clock override needs a reset hint even without a named preset.
+/// The VSync row explains its own scope inline.
 fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
     use Action::*;
-    if focus == Some(DisplayClock) {
-        let default = artemis_locale::on_off(profile.pacing_preset().vsync_default());
-        return format!("This stream only. Preset default is {default}.");
-    }
-    if profile.id.is_empty()
+    if focus == Some(DisplayClock)
+        || profile.id.is_empty()
         || matches!(
             page,
             Page::ConfirmQuit | Page::Commands | Page::Shortcuts | Page::Clipboard
@@ -768,18 +765,12 @@ mod scope_tests {
     use super::*;
 
     #[test]
-    fn vsync_alignment_explains_reset_with_or_without_a_preset() {
+    fn vsync_alignment_never_adds_a_header() {
         for page in [Page::Options, Page::Performance] {
             let mut profile = Profile::default();
-            let note = |p: &Profile| scope(page, Some(Action::DisplayClock), p, true);
-            for preset in artemis_settings::PacingPreset::ALL {
-                profile.set_pacing_preset(preset);
-                profile.id.clear();
-                let hint = note(&profile);
-                assert!(hint.starts_with("This stream only. Preset default is "));
-                assert!(hint.contains(artemis_locale::on_off(preset.vsync_default())));
-                profile.id = "mobile".into();
-                assert_eq!(note(&profile), hint);
+            for id in ["", "mobile"] {
+                profile.id = id.into();
+                assert!(scope(page, Some(Action::DisplayClock), &profile, true).is_empty());
             }
         }
     }

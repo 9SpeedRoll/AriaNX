@@ -1422,9 +1422,10 @@ fn motion_spacing_requires_explicit_test_opt_in_even_without_vsync() {
                 Page::Options
             });
             let rows = r.menu.model.rows();
-            assert!(rows.iter().any(
-                |row| row.action == Action::DisplayClock && row.title == "VSync-aligned pacing"
-            ));
+            assert!(rows.iter().any(|row| {
+                row.action == Action::DisplayClock
+                    && row.title == "VSync-aligned pacing (this stream only)"
+            }));
             assert!(!rows.iter().any(|row| matches!(
                 row.title.as_str(),
                 "Even frame spacing" | "Frame interval smoothing"
