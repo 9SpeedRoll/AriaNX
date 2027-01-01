@@ -1,5 +1,9 @@
 use super::*;
-use std::{net::Shutdown, time::Instant};
+use std::{
+    net::Shutdown,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Instant,
+};
 
 fn link() -> Link {
     Link {
@@ -35,30 +39,43 @@ fn envelope_rejects_stale_truncated_and_invalid_packets() {
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+// Allocate disjoint 32-port test slots below OS dynamic ephemeral ranges
+// (Linux >= 32768, Windows/macOS >= 49152) and below default GameStream 47989.
+// Relay binds [base - 5 ..= base + 21]; each slot also reserves a sentinel
+// listener at base + 22 for the lifetime of Pair so concurrent test threads or
+// processes cannot steal a port during Device::reset() -> rebind checks.
+const SLOT_ORIGIN: u16 = 20_000;
+const SLOT_STRIDE: u16 = 32;
+const SLOT_COUNT: usize = 375; // 20_000..32_000
+const SLOT_GUARD_OFFSET: u16 = 22;
+static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
+
 struct Pair {
     pc: Host,
     sw: Device,
     down: [u8; MAX],
     up: [u8; MAX],
+    // Kept last so relay sockets close before the slot reservation is released.
+    _guard: TcpListener,
 }
 
 impl Pair {
     fn new() -> Self {
-        // Choose a free ephemeral range rather than taking a real host's ports.
-        for _ in 0..64 {
-            let base = TcpListener::bind((LOCAL, 0))
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port();
-            if !(1029..=65514).contains(&base) {
+        let seed = (std::process::id() as usize)
+            .wrapping_mul(37)
+            .wrapping_add(NEXT_SLOT.fetch_add(1, Ordering::Relaxed));
+        for step in 0..SLOT_COUNT {
+            let slot = (seed + step) % SLOT_COUNT;
+            let base = SLOT_ORIGIN + (slot as u16) * SLOT_STRIDE;
+            let Ok(guard) = TcpListener::bind((LOCAL, base + SLOT_GUARD_OFFSET)) else {
                 continue;
-            }
+            };
             let mut pair = Self {
                 pc: Host::new(Link { base, ..link() }).unwrap(),
                 sw: Device::default(),
                 down: [0; MAX],
                 up: [0; MAX],
+                _guard: guard,
             };
             let n = pair.pc.send(&mut pair.down).unwrap();
             if let Ok(n) = pair.sw.exchange(&pair.down[..n], &mut pair.up) {
@@ -207,10 +224,26 @@ fn loopback_http_and_stream_datagrams_both_directions() {
         assert_eq!(&b[..n], payload);
     }
     assert!(pair.pc.receive(&pair.up).is_err());
+    let tcp_ports = [
+        pair.pc.link.base,
+        pair.pc.link.base - 5,
+        pair.pc.link.base + 21,
+    ];
+    for port in tcp_ports {
+        assert!(
+            TcpListener::bind((LOCAL, port)).is_err(),
+            "expected listener on port {port} to be held before reset()"
+        );
+    }
     pair.sw.reset();
     assert_eq!(pair.sw.tcp_stats().accepted, 0);
     assert!(pair.sw.exchange(&pair.down, &mut pair.up).is_err());
-    assert!(TcpListener::bind((LOCAL, pair.pc.link.base)).is_ok());
+    for port in tcp_ports {
+        assert!(
+            TcpListener::bind((LOCAL, port)).is_ok(),
+            "expected reset() to release listener on port {port}"
+        );
+    }
 }
 
 #[test]
