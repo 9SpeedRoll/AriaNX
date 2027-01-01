@@ -453,8 +453,10 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
-        let decoded = self.queue.as_ref().and_then(|q| q.frames.deferrable_decode());
-        self.draw_due_for(now, platform, queued, decoded)
+        let (decoded, ready_at) = self.queue.as_ref().map_or((None, None), |q| {
+            (q.frames.deferrable_decode(), q.frames.oldest_ready())
+        });
+        self.draw_due_for(now, platform, queued, decoded, ready_at)
     }
 
     fn draw_due_for(
@@ -463,6 +465,7 @@ impl Owner {
         platform: Platform,
         queued: bool,
         decoded: Option<Duration>,
+        ready_at: Option<Duration>,
     ) -> bool {
         if platform == Platform::Switch && self.clock.due.is_some() {
             if queued && self.period == PERIOD_60
@@ -476,7 +479,6 @@ impl Owner {
                 };
                 self.clock.due = self.clock.slot(self.period, Some(at));
             }
-            let ready_at = self.queue.as_ref().and_then(|q| q.frames.oldest_ready());
             if !self.clock.take(now, self.period, queued, ready_at) {
                 return false;
             }
