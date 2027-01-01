@@ -15,6 +15,8 @@ mod balanced;
 mod display_clock;
 mod recovery;
 
+const PERIOD_60: Duration = Duration::from_nanos(16_666_667);
+
 /// DecoderStats estimates backlog from all received units. Locally rejected
 /// units can never produce a frame. Measure actual outstanding units instead
 /// so a single recovery cannot permanently increase the reported delay.
@@ -226,12 +228,18 @@ impl Owner {
         self.epoch.elapsed()
     }
 
+    fn switch_60(&self, platform: Platform, fps: u32) -> bool {
+        platform == Platform::Switch && fps == 60 && self.period == PERIOD_60
+    }
+
+    fn aligned_60(&self, platform: Platform) -> bool {
+        platform == Platform::Switch && self.period == PERIOD_60 && self.clock.due.is_some()
+    }
+
     fn frame_queue<T>(&self, platform: Platform, depth: usize, fps: u32) -> FrameQueue<T> {
         // These age and reserve rules were measured on the Switch 60/60
         // timer. Keep other display rates on their own cadence and clock.
-        let switch_60 = platform == Platform::Switch
-            && fps == 60
-            && self.period == Duration::from_nanos(16_666_667);
+        let switch_60 = self.switch_60(platform, fps);
         FrameQueue::new(depth, fps, self.pacing)
             .with_tuning(self.tuning)
             .with_adaptive_reserve(self.adaptive_reserve)
@@ -348,10 +356,8 @@ impl Owner {
     fn defer_burst(&mut self, now: Duration, platform: Platform, fps: u32, queued: bool) -> bool {
         if self.clock.due.is_some()
             || !self.motion_spacing
-            || platform != Platform::Switch
-            || fps != 60
+            || !self.switch_60(platform, fps)
             || self.pacing != Pacing::LowLatency
-            || self.period != Duration::from_nanos(16_666_667)
             || !queued
         {
             self.spacing_until = None;
@@ -380,9 +386,7 @@ impl Owner {
     fn prepare_due(&self, platform: Platform) -> Duration {
         let due = self.picture_due();
         if !cfg!(feature = "switch-queued-prep")
-            || platform != Platform::Switch
-            || self.period != Duration::from_nanos(16_666_667)
-            || self.queue.as_ref().is_none_or(|q| q.source_fps != 60)
+            || self.queue.as_ref().is_none_or(|q| !self.switch_60(platform, q.source_fps))
             || self.prepared_due == Some(due)
         {
             return due;
@@ -398,7 +402,7 @@ impl Owner {
         // Balanced tolerates a little over one refresh of queue age.
         // This only changes phase recovery after jitter, never startup delay.
         let threshold = self.pacing.policy().phase_threshold(bounded);
-        if self.period != Duration::from_nanos(16_666_667)
+        if self.period != PERIOD_60
             || queued_before_prepare <= threshold
             || self.next.saturating_sub(now) < self.period * 3 / 4
         {
@@ -449,7 +453,23 @@ impl Owner {
     }
 
     fn draw_due(&mut self, now: Duration, platform: Platform, queued: bool) -> bool {
+        let decoded = self.queue.as_ref().and_then(|q| q.frames.deferrable_decode());
+        self.draw_due_for(now, platform, queued, decoded)
+    }
+
+    fn draw_due_for(
+        &mut self,
+        now: Duration,
+        platform: Platform,
+        queued: bool,
+        decoded: Option<Duration>,
+    ) -> bool {
         if platform == Platform::Switch && self.clock.due.is_some() {
+            if queued && self.period == PERIOD_60
+                && decoded.is_some_and(|at| self.clock.defer_late_picture(now, self.period, at))
+            {
+                return false;
+            }
             if self.queue.as_ref().is_some_and(|q| q.frames.has_playout()) {
                 let Some(at) = self.playout_due() else {
                     return false;
@@ -486,7 +506,7 @@ impl Owner {
             #[cfg(any(windows, target_os = "linux"))]
             if self.event_wake {
                 return q.desktop_wake
-                    || (q.source_fps == 60 && self.period == Duration::from_nanos(16_666_667));
+                    || (q.source_fps == 60 && self.period == PERIOD_60);
             }
             self.interactive && q.desktop_wake
         });
@@ -526,7 +546,7 @@ impl Owner {
     // Smooth tick once, without turning an intentional cadence hold into
     // an early draw or leaving the following tick just a few ms away.
     fn smooth_due(&mut self, now: Duration, queued: bool, eligible: bool) -> bool {
-        if self.period != Duration::from_nanos(16_666_667) {
+        if self.period != PERIOD_60 {
             return self.due(now);
         }
         if queued && !eligible {
@@ -1018,6 +1038,7 @@ impl Player {
             .pipeline
             .snapshot()
             .present_cost;
+        let aligned = self.owner.aligned_60(platform);
         let Some(queue) = &mut self.owner.queue else {
             return Ok(None);
         };
@@ -1040,6 +1061,8 @@ impl Player {
                     }
                     (picture, timing)
                 })
+        } else if aligned {
+            queue.frames.draw_aligned(now, cost)
         } else {
             queue.frames.draw(now, cost)
         };
@@ -1364,7 +1387,7 @@ mod tests {
         let (_tx, rx) = crate::switch_channel(3).unwrap();
         let mut owner = Owner::new(&rx);
         owner.pacing = Pacing::LowLatency;
-        owner.period = Duration::from_nanos(16_666_667);
+        owner.period = PERIOD_60;
         let ms = Duration::from_millis;
         owner.next = ms(12);
         owner.reuse_after = ms(17);

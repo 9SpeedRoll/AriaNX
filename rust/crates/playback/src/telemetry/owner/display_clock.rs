@@ -105,6 +105,37 @@ impl DisplayClock {
         })
     }
 
+    // A decode that arrives after an empty deadline can collide with
+    // the next submission. Leave it queued for that slot. Never defer
+    // sparse updates, the first picture after a gap, or late CPU wakes.
+    pub(super) fn defer_late_picture(
+        &mut self,
+        now: Duration,
+        period: Duration,
+        decoded: Duration,
+    ) -> bool {
+        let Some(at) = self.due else { return false };
+        // Longer leads can still finish within the refresh. The fixed
+        // guard is calibrated only for the unfiltered minimum budget.
+        // The decoder can wake an empty owner after the deadline
+        // without any intervening poll. A picture ready before the
+        // deadline instead indicates a late CPU wake.
+        if !self.filtered
+            && self.lead <= Self::LEAD
+            && decoded > at
+            && decoded <= now
+            && now > at + Self::GUARD
+            && now < at + period
+            && self.last.is_some_and(|last| now < last + period * 3 / 2)
+        {
+            self.due = Some(at + period);
+            self.vacant = false;
+            self.misses = 0;
+            return true;
+        }
+        false
+    }
+
     pub(super) fn take(
         &mut self,
         now: Duration,
@@ -158,6 +189,31 @@ mod tests {
     use super::*;
     fn us(v: u64) -> Duration {
         Duration::from_micros(v)
+    }
+
+    #[test]
+    fn defer_late_decode_even_without_an_empty_poll() {
+        let period = us(16667);
+        let mut c = DisplayClock::default();
+        c.update(us(0), period, Some(us(0)));
+        assert!(c.take(c.due.unwrap(), period, true, None));
+        let at = c.due.unwrap();
+        assert!(!c.defer_late_picture(at + us(551), period, at));
+        assert!(!c.defer_late_picture(at + us(550), period, at + us(550)));
+        c.filtered = true;
+        assert!(!c.defer_late_picture(at + us(551), period, at + us(551)));
+        c.filtered = false;
+        c.lead = us(4000);
+        assert!(!c.defer_late_picture(at + us(551), period, at + us(551)));
+        c.lead = us(3200);
+        assert!(c.defer_late_picture(at + us(551), period, at + us(551)));
+        assert_eq!(c.due, Some(at + period));
+        assert_eq!(c.selected, 1);
+        assert!(c.take(at + period, period, true, None));
+        assert_eq!(c.late, 0);
+        let at = c.due.unwrap();
+        assert!(!c.take(at, period, false, None));
+        assert!(!c.defer_late_picture(at + period / 2, period, at + us(551)));
     }
 
     #[test]
