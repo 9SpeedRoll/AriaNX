@@ -97,14 +97,15 @@ pub fn run() -> Outcome<()> {
     let mut packet = [0; MAX];
     let mut started = false;
     let mut meter = Meter::new(Instant::now());
-    let mut last_drops = 0u32;
-    let mut last_drop_report: Option<Instant> = None;
+    let mut last_udp_events = (0u32, 0u32);
+    let mut reported_grants = false;
+    let mut last_udp_report: Option<Instant> = None;
     enum Report {
         Traffic(u64, u64, u64),
-        UdpDrops(aria_usb_link::UdpStats),
+        Udp(aria_usb_link::UdpStats),
     }
     // Never block a USB transaction on a slow or suspended GUI process.
-    let (report, samples) = mpsc::sync_channel::<Report>(4);
+    let (report, samples) = mpsc::sync_channel::<Report>(8);
     thread::spawn(move || {
         for item in samples {
             match item {
@@ -113,18 +114,29 @@ pub fn run() -> Outcome<()> {
                         break;
                     }
                 }
-                Report::UdpDrops(udp) => {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "ARIA_LINK_UDP_DROPS sent={} would_block={} send_errors={} recv_errors={} oversized={} max_batch={} errno={}",
+                Report::Udp(udp) => {
+                    // Older companions ignore unrecognized stdout lines cleanly;
+                    // updated companions parse this into typed telemetry without
+                    // stderr log spam in the GUI process.
+                    if writeln!(
+                        std::io::stdout(),
+                        "ARIA_LINK_UDP {} {} {} {} {} {} {} {} {} {} {}",
+                        udp.video_rcvbuf,
+                        udp.video_sndbuf,
                         udp.sent_datagrams,
                         udp.send_would_block,
                         udp.send_errors,
                         udp.recv_errors,
                         udp.dropped_oversized,
+                        udp.video_rtp_packets,
+                        udp.video_rtp_gaps,
                         udp.max_batch,
                         udp.last_errno
-                    );
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -154,13 +166,18 @@ pub fn run() -> Outcome<()> {
             let _ = report.try_send(Report::Traffic(ms, tx_bps, rx_bps));
         }
         let udp = host.udp_stats();
-        let drops = udp.drop_total();
-        if drops != last_drops
-            && last_drop_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
-            && report.try_send(Report::UdpDrops(udp)).is_ok()
+        let events = (udp.drop_total(), udp.video_rtp_gaps);
+        let initial_grants = !reported_grants && (udp.video_rcvbuf > 0 || udp.video_sndbuf > 0);
+        if (initial_grants
+            || (events != last_udp_events
+                && last_udp_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))))
+            && report.try_send(Report::Udp(udp)).is_ok()
         {
-            last_drops = drops;
-            last_drop_report = Some(now);
+            if initial_grants {
+                reported_grants = true;
+            }
+            last_udp_events = events;
+            last_udp_report = Some(now);
         }
         // The Switch can send a new OPEN or input in every response.
         // While idle, use a timed wait rather than polling an entire core.

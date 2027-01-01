@@ -45,8 +45,15 @@ pub struct UdpStats {
     pub send_would_block: u32,
     pub recv_errors: u32,
     pub dropped_oversized: u32,
+    pub dropped_no_peer: u32,
     pub packed_datagrams: u32,
     pub stashed_datagrams: u32,
+    pub batched_sends: u32,
+    pub batched_datagrams: u32,
+    pub video_rtp_packets: u32,
+    pub video_rtp_gaps: u32,
+    pub video_rcvbuf: u32,
+    pub video_sndbuf: u32,
     pub max_batch: u16,
     pub last_errno: i32,
 }
@@ -68,11 +75,71 @@ impl UdpStats {
             }
         }
     }
+    fn observe_video_rtp(&mut self, tracker: &mut RtpSeqTracker, bytes: &[u8]) {
+        let (is_rtp, missing) = tracker.observe(bytes);
+        if is_rtp {
+            self.video_rtp_packets = self.video_rtp_packets.wrapping_add(1);
+            if missing > 0 {
+                self.video_rtp_gaps = self.video_rtp_gaps.wrapping_add(missing);
+            }
+        }
+    }
     pub fn drop_total(self) -> u32 {
         self.send_errors
             .wrapping_add(self.send_would_block)
             .wrapping_add(self.recv_errors)
             .wrapping_add(self.dropped_oversized)
+    }
+}
+
+// 64-slot sliding sequence bitmap matching rust/switch/deps/video_loss.h.
+// Tracks unencrypted GameStream/Sunshine/Apollo/Rubylight video RTP packets
+// (16-byte extended RTP header + 16-byte NV_VIDEO_PACKET) without buffering.
+#[derive(Clone, Copy, Debug, Default)]
+struct RtpSeqTracker {
+    seen: u64,
+    next: u16,
+    started: bool,
+}
+
+impl RtpSeqTracker {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn observe(&mut self, bytes: &[u8]) -> (bool, u32) {
+        if bytes.len() < 32 || bytes[0] != 0x90 || bytes[1] != 0 {
+            return (false, 0);
+        }
+        let seq = u16::from_be_bytes([bytes[2], bytes[3]]);
+        if !self.started {
+            self.started = true;
+            self.next = seq;
+        }
+        let offset = seq.wrapping_sub(self.next);
+        if offset >= 0x8000 {
+            return (true, 0);
+        }
+        let mut missing = 0u32;
+        let mut off = offset as u32;
+        if off >= 64 {
+            let advance = off - 63;
+            let (retained, expired) = if advance >= 64 {
+                (0u64, self.seen)
+            } else {
+                (self.seen >> advance, self.seen & ((1u64 << advance) - 1))
+            };
+            missing = advance.saturating_sub(expired.count_ones());
+            self.seen = retained;
+            self.next = self.next.wrapping_add(advance as u16);
+            off = 63;
+        }
+        self.seen |= 1u64 << off;
+        while self.seen & 1 != 0 {
+            self.next = self.next.wrapping_add(1);
+            self.seen >>= 1;
+        }
+        (true, missing)
     }
 }
 
@@ -101,11 +168,71 @@ fn set_sock_buf(socket: &UdpSocket, optname: i32, bytes: i32) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn get_sock_buf(socket: &UdpSocket, optname: i32) -> u32 {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn getsockopt(
+            s: std::os::windows::io::RawSocket,
+            level: i32,
+            optname: i32,
+            optval: *mut i8,
+            optlen: *mut i32,
+        ) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    let mut val: i32 = 0;
+    let mut len: i32 = std::mem::size_of::<i32>() as i32;
+    let ok = unsafe {
+        getsockopt(
+            socket.as_raw_socket(),
+            SOL_SOCKET,
+            optname,
+            (&mut val as *mut i32).cast(),
+            &mut len,
+        ) == 0
+    };
+    if ok && val > 0 {
+        val as u32
+    } else {
+        0
+    }
+}
+
+fn read_sock_bufs(socket: &UdpSocket) -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        const SO_SNDBUF: i32 = 0x1001;
+        const SO_RCVBUF: i32 = 0x1002;
+        (
+            get_sock_buf(socket, SO_RCVBUF),
+            get_sock_buf(socket, SO_SNDBUF),
+        )
+    }
+    #[cfg(target_os = "horizon")]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn artemis_usb_sockbuf(fd: i32, send_buf: i32) -> u32;
+        }
+        let fd = socket.as_raw_fd();
+        // SAFETY: fd is a live UdpSocket owned by the caller.
+        unsafe { (artemis_usb_sockbuf(fd, 0), artemis_usb_sockbuf(fd, 1)) }
+    }
+    #[cfg(not(any(windows, target_os = "horizon")))]
+    {
+        let _ = socket;
+        (0, 0)
+    }
+}
+
 // Best-effort socket buffer sizing. Never fail relay setup if an OS clamps
 // or rejects a larger reservation. On Horizon/Switch, leave the fixed BSD
 // pool (`sb_efficiency = 8`) to Moonlight's VideoRecv SO_RCVBUF instead of
-// reserving a 256 KiB SO_SNDBUF on the sender side.
-fn tune_udp_socket(socket: &UdpSocket, is_video: bool, device: bool) {
+// reserving a 256 KiB SO_SNDBUF on the sender side. Returns actual granted
+// `(SO_RCVBUF, SO_SNDBUF)` bytes when queryable.
+fn tune_udp_socket(socket: &UdpSocket, is_video: bool, device: bool) -> (u32, u32) {
     #[cfg(windows)]
     {
         const SO_SNDBUF: i32 = 0x1001;
@@ -125,7 +252,75 @@ fn tune_udp_socket(socket: &UdpSocket, is_video: bool, device: bool) {
     }
     #[cfg(not(windows))]
     {
-        let _ = (socket, is_video, device);
+        let _ = (is_video, device);
+    }
+    read_sock_bufs(socket)
+}
+
+const SENDMMSG_MAX: usize = 16;
+
+#[cfg(target_os = "horizon")]
+fn platform_sendmmsg(socket: &UdpSocket, port: u16, batch: &[&[u8]]) -> i32 {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn artemis_usb_sendmmsg(
+            fd: i32,
+            port: u16,
+            ptrs: *const *const u8,
+            lens: *const usize,
+            count: usize,
+        ) -> i32;
+    }
+    if batch.len() < 2 || batch.len() > SENDMMSG_MAX {
+        return -1;
+    }
+    let mut ptrs = [std::ptr::null::<u8>(); SENDMMSG_MAX];
+    let mut lens = [0usize; SENDMMSG_MAX];
+    for (i, &pkt) in batch.iter().enumerate() {
+        ptrs[i] = pkt.as_ptr();
+        lens[i] = pkt.len();
+    }
+    // SAFETY: fd is live and ptrs/lens borrow batch slices for the duration of this call.
+    unsafe {
+        artemis_usb_sendmmsg(
+            socket.as_raw_fd(),
+            port,
+            ptrs.as_ptr(),
+            lens.as_ptr(),
+            batch.len(),
+        )
+    }
+}
+
+#[cfg(not(target_os = "horizon"))]
+fn platform_sendmmsg(_socket: &UdpSocket, _port: u16, _batch: &[&[u8]]) -> i32 {
+    -1
+}
+
+fn send_udp_batch_with(
+    socket: &UdpSocket,
+    addr: SocketAddr,
+    batch: &[&[u8]],
+    stats: &mut UdpStats,
+    mut batch_send: impl FnMut(&UdpSocket, u16, &[&[u8]]) -> i32,
+) {
+    let accepted = match addr {
+        SocketAddr::V4(v4) if *v4.ip() == LOCAL && batch.len() >= 2 => {
+            let n = batch_send(socket, v4.port(), batch);
+            if n > 0 && (n as usize) <= batch.len() {
+                let accepted = n as usize;
+                stats.sent_datagrams = stats.sent_datagrams.wrapping_add(accepted as u32);
+                stats.batched_sends = stats.batched_sends.wrapping_add(1);
+                stats.batched_datagrams = stats.batched_datagrams.wrapping_add(accepted as u32);
+                accepted
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    };
+    for &bytes in &batch[accepted..] {
+        stats.record_send(socket.send_to(bytes, addr));
     }
 }
 
@@ -547,6 +742,7 @@ struct Lane {
     socket: UdpSocket,
     peer: Option<SocketAddr>,
     pending: Vec<u8>,
+    rtp: RtpSeqTracker,
 }
 struct Relay {
     connector: Option<mpsc::SyncSender<Connect>>,
@@ -598,11 +794,16 @@ impl Relay {
             r.lanes.push(if device {
                 let socket = UdpSocket::bind((LOCAL, port))?;
                 socket.set_nonblocking(true)?;
-                tune_udp_socket(&socket, i == 0, true);
+                let (rcv, snd) = tune_udp_socket(&socket, i == 0, true);
+                if i == 0 {
+                    r.udp_stats.video_rcvbuf = rcv;
+                    r.udp_stats.video_sndbuf = snd;
+                }
                 Some(Lane {
                     socket,
                     peer: None,
                     pending: Vec::new(),
+                    rtp: RtpSeqTracker::default(),
                 })
             } else {
                 None
@@ -632,6 +833,7 @@ impl Relay {
         for lane in self.lanes.iter_mut().flatten() {
             lane.peer = None;
             lane.pending.clear();
+            lane.rtp.reset();
             // Keep ownership throughout restart, including during ephemeral
             // port allocation by another socket. Discard queued traffic.
             let mut drained = 0;
@@ -643,6 +845,11 @@ impl Relay {
                     Err(e) => return Err(e),
                 }
             }
+        }
+        if let Some(video) = self.lanes.first().and_then(|l| l.as_ref()) {
+            let (rcv, snd) = read_sock_bufs(&video.socket);
+            self.udp_stats.video_rcvbuf = rcv;
+            self.udp_stats.video_sndbuf = snd;
         }
         Ok(())
     }
@@ -659,6 +866,7 @@ impl Relay {
                 } else if let Some(lane) = slot {
                     lane.peer = None;
                     lane.pending.clear();
+                    lane.rtp.reset();
                 }
             }
             self.last_udp = None;
@@ -671,18 +879,59 @@ impl Relay {
             let socket = UdpSocket::bind((LOCAL, 0))?;
             socket.connect((LOCAL, self.udp_ports[i]))?;
             socket.set_nonblocking(true)?;
-            tune_udp_socket(&socket, i == 0, false);
+            let (rcv, snd) = tune_udp_socket(&socket, i == 0, false);
+            if i == 0 {
+                self.udp_stats.video_rcvbuf = rcv;
+                self.udp_stats.video_sndbuf = snd;
+            }
             self.lanes[i] = Some(Lane {
                 socket,
                 peer: None,
                 pending: Vec::new(),
+                rtp: RtpSeqTracker::default(),
             });
         }
-        let lane = self.lanes[i].as_ref().unwrap();
+        let lane = self.lanes[i].as_mut().unwrap();
         if self.listeners.is_empty() {
             self.udp_stats.record_send(lane.socket.send(bytes));
-        } else if let Some(addr) = lane.peer {
-            self.udp_stats.record_send(lane.socket.send_to(bytes, addr));
+        } else {
+            if i == 0 {
+                self.udp_stats.observe_video_rtp(&mut lane.rtp, bytes);
+            }
+            if let Some(addr) = lane.peer {
+                self.udp_stats.record_send(lane.socket.send_to(bytes, addr));
+            } else {
+                self.udp_stats.dropped_no_peer = self.udp_stats.dropped_no_peer.wrapping_add(1);
+            }
+        }
+        Ok(())
+    }
+    fn datagram_batch(&mut self, i: usize, batch: &[&[u8]]) -> Result<()> {
+        if batch.len() == 1 || self.listeners.is_empty() {
+            for &bytes in batch {
+                self.datagram(i, bytes)?;
+            }
+            return Ok(());
+        }
+        let lane = self.lanes[i].as_mut().ok_or_else(bad)?;
+        if i == 0 {
+            for &bytes in batch {
+                self.udp_stats.observe_video_rtp(&mut lane.rtp, bytes);
+            }
+        }
+        if let Some(addr) = lane.peer {
+            send_udp_batch_with(
+                &lane.socket,
+                addr,
+                batch,
+                &mut self.udp_stats,
+                platform_sendmmsg,
+            );
+        } else {
+            self.udp_stats.dropped_no_peer = self
+                .udp_stats
+                .dropped_no_peer
+                .wrapping_add(batch.len() as u32);
         }
         Ok(())
     }
@@ -698,7 +947,24 @@ impl Relay {
             let body = &data[5..5 + len];
             data = &data[5 + len..];
             if kind == UDP {
-                self.datagram(id as usize, body)?;
+                if !self.listeners.is_empty() {
+                    // Coalesce consecutive UDP records for the same lane so Switch
+                    // forwards up to 16 video datagrams in a single sendmmsg() IPC.
+                    let mut batch = [body; SENDMMSG_MAX];
+                    let mut count = 1usize;
+                    while count < SENDMMSG_MAX && !data.is_empty() {
+                        if data[0] != UDP || u16::from_le_bytes([data[1], data[2]]) != id {
+                            break;
+                        }
+                        let next_len = u16::from_le_bytes([data[3], data[4]]) as usize;
+                        batch[count] = &data[5..5 + next_len];
+                        data = &data[5 + next_len..];
+                        count += 1;
+                    }
+                    self.datagram_batch(id as usize, &batch[..count])?;
+                } else {
+                    self.datagram(id as usize, body)?;
+                }
                 self.last_udp = Some(self.activity);
                 continue;
             }
@@ -839,6 +1105,10 @@ impl Relay {
                     continue;
                 }
                 lane.peer = Some(addr);
+                if i == 0 && self.listeners.is_empty() {
+                    self.udp_stats
+                        .observe_video_rtp(&mut lane.rtp, &self.scratch[..n]);
+                }
                 if w.room() < reserve + 5 + n || !w.put(UDP, i as u16, &self.scratch[..n]) {
                     lane.pending.clear();
                     lane.pending.extend_from_slice(&self.scratch[..n]);

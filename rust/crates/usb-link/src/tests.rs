@@ -528,3 +528,122 @@ fn tcp_makes_bounded_progress_during_saturated_video_burst() {
     );
     assert!(tcp_rx.iter().all(|&b| b == 0x5a));
 }
+
+#[test]
+fn batched_udp_delivery_handles_full_partial_and_fallback_without_duplicates() {
+    let sink = UdpSocket::bind((LOCAL, 0)).unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let addr = sink.local_addr().unwrap();
+    let sender = UdpSocket::bind((LOCAL, 0)).unwrap();
+    sender.set_nonblocking(true).unwrap();
+
+    let payloads: [&[u8]; 5] = [b"pkt0", b"pkt1", b"pkt2", b"pkt3", b"pkt4"];
+
+    // Partial prefix acceptance (2 of 5): prefix is never retried, suffix falls
+    // back to send_to in exact order.
+    let mut stats = UdpStats::default();
+    let mut batched_seen = Vec::new();
+    send_udp_batch_with(&sender, addr, &payloads, &mut stats, |sock, port, batch| {
+        assert_eq!(port, addr.port());
+        for &p in &batch[..2] {
+            batched_seen.push(p.to_vec());
+            sock.send_to(p, addr).unwrap();
+        }
+        2
+    });
+    assert_eq!(batched_seen, vec![b"pkt0".to_vec(), b"pkt1".to_vec()]);
+    assert_eq!(stats.sent_datagrams, 5);
+    assert_eq!(stats.batched_sends, 1);
+    assert_eq!(stats.batched_datagrams, 2);
+    assert_eq!(stats.drop_total(), 0);
+
+    let mut received = Vec::new();
+    let mut buf = [0u8; 32];
+    while let Ok((n, _)) = sink.recv_from(&mut buf) {
+        received.push(buf[..n].to_vec());
+    }
+    assert_eq!(
+        received,
+        payloads.iter().map(|p| p.to_vec()).collect::<Vec<_>>()
+    );
+
+    // Unavailable (-1), transient (-2), zero (0), and out-of-range (99) all fall
+    // back cleanly to send_to for every packet without corrupting counters.
+    for rc in [-1, -2, 0, 99] {
+        let mut s = UdpStats::default();
+        send_udp_batch_with(&sender, addr, &payloads[..3], &mut s, |_, _, _| rc);
+        assert_eq!(s.sent_datagrams, 3);
+        assert_eq!(s.batched_sends, 0);
+        assert_eq!(s.batched_datagrams, 0);
+        for expected in &payloads[..3] {
+            let (n, _) = sink.recv_from(&mut buf).unwrap();
+            assert_eq!(&buf[..n], *expected);
+        }
+    }
+}
+
+#[test]
+fn video_rtp_sequence_tracker_isolates_gaps_wrap_and_ignores_pings() {
+    fn rtp(seq: u16) -> [u8; 40] {
+        let mut p = [0u8; 40];
+        p[0] = 0x90;
+        p[1] = 0x00;
+        p[2..4].copy_from_slice(&seq.to_be_bytes());
+        p
+    }
+
+    let mut tracker = RtpSeqTracker::default();
+    assert_eq!(tracker.observe(b"PING"), (false, 0));
+    assert_eq!(tracker.observe(&[0u8; 20]), (false, 0));
+
+    // In-order across u16 wraparound + minor out-of-order within 63 slots -> 0 gaps.
+    let mut total_gaps = 0;
+    for seq in [65534u16, 65535, 1, 0, 2, 3] {
+        let (ok, g) = tracker.observe(&rtp(seq));
+        assert!(ok);
+        total_gaps += g;
+    }
+    assert_eq!(total_gaps, 0);
+
+    // Drop seq 4 and 5, then advance past the 64-slot window -> exactly 2 gaps.
+    for seq in 6u16..75 {
+        let (ok, g) = tracker.observe(&rtp(seq));
+        assert!(ok);
+        total_gaps += g;
+    }
+    assert_eq!(total_gaps, 2);
+
+    // End-to-end through Relay: PC ingress & Switch delivery both see the gap,
+    // and Windows socket buffer grants are read back on video lane 0.
+    let mut pair = Pair::new();
+    let (video, encoder) = pair.udp(0);
+    video.set_nonblocking(true).unwrap();
+    for seq in (0u16..72).filter(|&s| s != 3 && s != 4) {
+        encoder.send(&rtp(seq)).unwrap();
+    }
+    for _ in 0..8 {
+        pair.exchange();
+        let mut buf = [0u8; 64];
+        while video.recv_from(&mut buf).is_ok() {}
+    }
+    let pc = pair.pc.udp_stats();
+    let sw = pair.sw.udp_stats();
+    assert_eq!(pc.video_rtp_packets, 70);
+    assert_eq!(sw.video_rtp_packets, 70);
+    assert_eq!(pc.video_rtp_gaps, 2);
+    assert_eq!(sw.video_rtp_gaps, 2);
+    #[cfg(windows)]
+    {
+        assert!(pc.video_rcvbuf >= 512 * 1024, "pc rcvbuf={}", pc.video_rcvbuf);
+        assert!(sw.video_sndbuf >= 512 * 1024, "sw sndbuf={}", sw.video_sndbuf);
+    }
+
+    // Missing peer is counted separately from transport errors.
+    let dev = &mut pair.sw.session.as_mut().unwrap().relay;
+    dev.restart().unwrap();
+    #[cfg(windows)]
+    assert!(dev.udp_stats.video_sndbuf >= 512 * 1024);
+    dev.datagram_batch(0, &[&rtp(100), &rtp(101)]).unwrap();
+    assert_eq!(dev.udp_stats.dropped_no_peer, 2);
+    assert_eq!(dev.udp_stats.drop_total(), 0);
+}

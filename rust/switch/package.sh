@@ -45,10 +45,10 @@ if [[ $lib == artemis_client ]]; then
     if [[ ${ARTEMIS_SWITCH_USB_PROBE:-0} == 1 ]]; then
         check_private_usb_version "$version"
         main_flags+=(-DARTEMIS_USB_PROBE)
-        usb_parts=(link probe)
+        usb_parts=(link probe sendmmsg)
         usb_pid=1
         if [[ ${ARTEMIS_SWITCH_USB_BULK:-0} == 1 ]]; then
-            usb_parts=(bulk)
+            usb_parts=(bulk sendmmsg)
             usb_pid=2
         fi
         for part in "${usb_parts[@]}"; do

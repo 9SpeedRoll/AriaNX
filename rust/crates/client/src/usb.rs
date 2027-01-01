@@ -1,7 +1,7 @@
 //! Aria Link is a temporary route. Only the routing hint is saved.
 //! A new nonce requires fresh sockets, including for a previously paired PC.
 use crate::{address::Address, control::Result};
-use aria_usb_link::{Device, Link, TcpStats, MAX};
+use aria_usb_link::{Device, Link, TcpStats, UdpStats, MAX};
 use artemis_discovery::DiscoveryCandidate;
 use std::sync::Mutex;
 
@@ -88,6 +88,38 @@ pub(crate) fn tcp_diagnostics() -> String {
     } else {
         format!("{counts} {} {}", stats.last_stage, stats.last_errno)
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn udp_stats() -> Option<UdpStats> {
+    DEVICE
+        .try_lock()
+        .ok()
+        .and_then(|state| state.as_ref().map(|relay| relay.device.udp_stats()))
+}
+
+#[allow(dead_code)]
+pub(crate) fn udp_diagnostics() -> String {
+    // Never wait on a socket operation. Copy only counters before formatting.
+    let stats = match DEVICE.try_lock() {
+        Ok(state) => match state.as_ref() {
+            Some(relay) => relay.device.udp_stats(),
+            None => return "UDP off".into(),
+        },
+        Err(_) => return "UDP busy".into(),
+    };
+    format!(
+        "S{} B{}({}/{}) D{} G{} NP{} RB{} SB{}",
+        stats.sent_datagrams,
+        stats.batched_sends,
+        stats.batched_datagrams,
+        stats.max_batch,
+        stats.drop_total(),
+        stats.video_rtp_gaps,
+        stats.dropped_no_peer,
+        stats.video_rcvbuf / 1024,
+        stats.video_sndbuf / 1024,
+    )
 }
 
 pub(crate) fn active() -> Option<Link> {
@@ -212,8 +244,10 @@ mod tests {
         let n = unsafe { artemis_link_exchange([0u8].as_ptr(), 1, reply.as_mut_ptr()) };
         assert_eq!(n, 0);
         assert_eq!(tcp_diagnostics(), "A1 R64 W23 X1 read 35");
+        assert!(udp_diagnostics().starts_with("S0 B0(0/0) D0 G0 NP0"));
         artemis_link_reset();
         assert_eq!(tcp_diagnostics(), "TCP off");
+        assert_eq!(udp_diagnostics(), "UDP off");
     }
 
     #[test]
