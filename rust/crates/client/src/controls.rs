@@ -247,6 +247,11 @@ impl<T: Transport + Clone + Send + 'static> StreamMenu<T> {
         scale_mode(&self.live().profile)
     }
     #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
+    pub(crate) fn offer_preset_clock(&mut self) {
+        self.offer_display_clock(self.live().profile.pacing_preset().vsync_default());
+    }
+
+    #[cfg(any(test, all(target_os = "horizon", feature = "switch-media")))]
     pub(crate) fn offer_display_clock(&mut self, enabled: bool) {
         self.model.offer_display_clock(enabled);
     }

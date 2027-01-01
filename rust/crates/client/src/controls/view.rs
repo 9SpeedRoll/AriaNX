@@ -61,10 +61,13 @@ fn tab_title(page: Page) -> &'static str {
     }
 }
 /// Where a change made from this menu ends up, so a preset is never a guess.
-/// Follows what LiveSettings saves when the stream ends. Without a preset there
-/// is nothing to tell apart, and the line would only take room from the rows.
+/// The temporary clock override needs a reset hint even without a named preset.
 fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> String {
     use Action::*;
+    if focus == Some(DisplayClock) {
+        let default = artemis_locale::on_off(profile.pacing_preset().vsync_default());
+        return format!("This stream only. Preset default is {default}.");
+    }
     if profile.id.is_empty()
         || matches!(
             page,
@@ -79,10 +82,6 @@ fn scope(page: Page, focus: Option<Action>, profile: &Profile, switch: bool) -> 
     }
     match focus {
         Some(ShowFps | FpsPosition | StatsDetail | Rotate) => "Saved for this device".into(),
-        Some(DisplayClock) => format!(
-            "Saved for this device · Default: {}",
-            artemis_locale::on_off(artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING)
-        ),
         Some(PinchToZoom) => "Saved to your global settings".into(),
         Some(Action::Debug) => "For this stream only".into(),
         Some(KeyboardType) if profile.keyboard_type_override && !switch => {
@@ -769,14 +768,19 @@ mod scope_tests {
     use super::*;
 
     #[test]
-    fn vsync_alignment_is_saved_for_the_device_even_with_a_preset() {
+    fn vsync_alignment_explains_reset_with_or_without_a_preset() {
         for page in [Page::Options, Page::Performance] {
             let mut profile = Profile::default();
             let note = |p: &Profile| scope(page, Some(Action::DisplayClock), p, true);
-            // As for every row, no preset means no line.
-            assert_eq!(note(&profile), "");
-            profile.id = "mobile".into();
-            assert_eq!(note(&profile), "Saved for this device · Default: On");
+            for preset in artemis_settings::PacingPreset::ALL {
+                profile.set_pacing_preset(preset);
+                profile.id.clear();
+                let hint = note(&profile);
+                assert!(hint.starts_with("This stream only. Preset default is "));
+                assert!(hint.contains(artemis_locale::on_off(preset.vsync_default())));
+                profile.id = "mobile".into();
+                assert_eq!(note(&profile), hint);
+            }
         }
     }
 

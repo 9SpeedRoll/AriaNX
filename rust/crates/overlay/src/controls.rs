@@ -137,11 +137,17 @@ impl Overlay {
                 self.pointer.swapped = p.pointer_mode != AbsoluteSwapped;
                 p.pointer_mode = p.pointer_mode.with_swapped(self.pointer.swapped);
             }
-            LowLatency => p.set_pacing_preset(cycle(
-                p.pacing_preset(),
-                &artemis_settings::PacingPreset::ALL,
-                forward,
-            )),
+            LowLatency => {
+                let preset = cycle(
+                    p.pacing_preset(),
+                    &artemis_settings::PacingPreset::ALL,
+                    forward,
+                );
+                p.set_pacing_preset(preset);
+                if !self.clock_overridden && l.display_clock.is_some() {
+                    l.display_clock = Some(preset.vsync_default());
+                }
+            }
             FullRange => p.force_full_range_video ^= true,
             Amplification => {
                 p.volume_amplification ^= true;
@@ -199,7 +205,12 @@ impl Overlay {
             Logs => l.logs ^= true,
             ShowFps => l.show_fps ^= true,
             StatsDetail => l.detailed_stats ^= true,
-            DisplayClock => l.display_clock = l.display_clock.map(|on| !on),
+            DisplayClock => {
+                if let Some(on) = &mut l.display_clock {
+                    *on = !*on;
+                    self.clock_overridden = *on != p.pacing_preset().vsync_default();
+                }
+            }
             InPlace => self.in_place = self.in_place.map(|on| !on),
             FpsPosition => l.fps_position = adjacent(l.fps_position as usize, 9, forward) as u8,
             Debug => l.debug ^= true,

@@ -1744,7 +1744,7 @@ pub fn play(
     if !input_only && !testing && choice == Launch::Normal {
         menu.offer_frame_recovery();
         if cfg!(feature = "switch-display-clock") {
-            menu.offer_display_clock(library.settings.global.vsync_aligned_pacing);
+            menu.offer_preset_clock();
         } else if cfg!(feature = "switch-in-place") {
             menu.offer_in_place();
         }

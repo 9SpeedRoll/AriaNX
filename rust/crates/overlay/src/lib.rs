@@ -496,6 +496,7 @@ pub struct Overlay {
     pub frame_recovery: bool,
     pub renderer_request: Option<(Action, std::time::Instant)>,
     pub clock_available: bool,
+    clock_overridden: bool,
     pub clock_phase_us: Option<u64>,
     pub clock_status: (bool, u64, u64, u64),
     /// Experimental session toggle and cumulative GPU submissions on this renderer.
@@ -592,6 +593,7 @@ impl Overlay {
             },
             performance: g.show_performance_tab,
             clock_available: false,
+            clock_overridden: false,
             clock_phase_us: None,
             clock_status: Default::default(),
             in_place: None,
@@ -644,8 +646,9 @@ impl Overlay {
     pub fn live(&self) -> &Live {
         &self.live
     }
-    /// Show the VSync row with the saved choice, before the first frame.
+    /// Initialize the stream once. An explicit choice follows it across preset changes.
     pub fn offer_display_clock(&mut self, enabled: bool) {
+        self.clock_overridden = enabled != self.live.profile.pacing_preset().vsync_default();
         self.live.display_clock = Some(enabled);
         self.clock_available = true;
     }

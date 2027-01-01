@@ -193,20 +193,6 @@ impl<'a> SettingsPage<'a> {
         );
         let rows = screen.section(Some(Frontend("Frame pacing")));
         s.add(rows, &[LowLatency]);
-        #[cfg(feature = "switch-display-clock")]
-        if !self.caps.desktop {
-            rows.push(
-                Row::new(
-                    VsyncAlignedPacing,
-                    Frontend("VSync-aligned pacing"),
-                    Control::Toggle(g.vsync_aligned_pacing),
-                )
-                .with_default(
-                    settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING,
-                    Frontend("Default: {}. Applies to all profiles."),
-                ),
-            );
-        }
         s.add(
             screen.section(Some(K("artemis/settings/presentation"))),
             &[Scale],
@@ -592,8 +578,6 @@ impl<'a> SettingsPage<'a> {
             (RubylightPhaseLock, Toggle(v)) => g.rubylight_phase_lock = v,
             (TripleBuffering, Toggle(v)) => g.disable_triple_buffer = !v,
             (EarlyImageAcquisition, Toggle(v)) => g.early_image_acquisition = v,
-            #[cfg(feature = "switch-display-clock")]
-            (VsyncAlignedPacing, Toggle(v)) => g.vsync_aligned_pacing = v,
             (AutoDisplayQueueRecovery, Toggle(v)) => g.auto_display_queue_recovery = v,
             (PreallocateFrames, Toggle(v)) => g.preallocate_frames = v,
             (Encryption, Toggle(v)) => g.stream_encryption = v,

@@ -197,14 +197,6 @@ impl Settings {
         Ok(())
     }
 
-    /// Save only this device-wide choice, so other edits made during a
-    /// profile's stream stay out of the global settings.
-    pub fn save_vsync_aligned_pacing(&mut self, dir: &Path, enabled: bool) -> io::Result<()> {
-        patch_global(dir, "rust_vsync_aligned_pacing", json!(enabled))?;
-        self.global.vsync_aligned_pacing = enabled;
-        Ok(())
-    }
-
     fn load_resolutions(&mut self, dir: &Path) -> io::Result<()> {
         let Some(mut doc) = storage::read(&dir.join("artemis_stream.json"))? else {
             return Ok(());

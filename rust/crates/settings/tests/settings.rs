@@ -614,37 +614,18 @@ fn pan_steps_do_not_drift_and_stop_at_the_crop() {
 }
 
 #[test]
-fn vsync_aligned_pacing_defaults_on_and_patches_only_its_own_key() {
+fn legacy_vsync_setting_is_ignored_and_preserved_for_rollback() {
     const KEY: &str = "rust_vsync_aligned_pacing";
-    let default = GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING;
-    assert!(default);
-    assert_eq!(Settings::default().global.vsync_aligned_pacing, default);
     let dir = std::env::temp_dir().join(format!("artemis-vsync-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("settings.json");
-    // An older file has no key. An unknown one has to survive.
-    let older = json!({"settings": {"low_latency_frame_pacing": true, "future": 7}});
-    fs::write(&path, older.to_string()).unwrap();
-    let mut settings = Settings::load(&dir).unwrap();
-    assert_eq!(settings.global.vsync_aligned_pacing, default);
-    settings.save(&dir).unwrap();
-    // A pending edit in memory must not reach the file.
-    settings.stream.bitrate_kbps += 1;
-    for enabled in [false, true] {
-        let mut expected: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        settings.save_vsync_aligned_pacing(&dir, enabled).unwrap();
-        assert_eq!(settings.global.vsync_aligned_pacing, enabled);
+    for legacy in [json!(true), json!(false), json!("ignored")] {
+        fs::write(&path, json!({"settings": {(KEY): legacy}}).to_string()).unwrap();
+        let settings = Settings::load(&dir).unwrap();
+        assert!(settings.snapshot().to_json().get(KEY).is_none());
+        settings.save(&dir).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        expected["settings"][KEY] = json!(enabled);
-        assert_eq!(saved, expected);
-        let loaded = Settings::load(&dir).unwrap();
-        assert_eq!(loaded.global.vsync_aligned_pacing, enabled);
-        assert!(loaded.snapshot().to_json().get(KEY).is_none());
-        loaded.save(&dir).unwrap();
-        assert_eq!(
-            Settings::load(&dir).unwrap().global.vsync_aligned_pacing,
-            enabled
-        );
+        assert_eq!(saved["settings"][KEY], legacy);
     }
     fs::remove_dir_all(dir).unwrap();
 }

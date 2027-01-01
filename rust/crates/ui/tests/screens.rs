@@ -134,8 +134,6 @@ fn global_tabs_match_switch_defaults() {
             RecommendedBitrate,
             Codec,
             LowLatency,
-            #[cfg(feature = "switch-display-clock")]
-            VsyncAlignedPacing,
             Scale,
             ShowFps,
             ShowPerformance,
@@ -321,7 +319,6 @@ fn profile_dialog_order_and_only_profile_controls() {
         TripleBuffering,
         EarlyImageAcquisition,
         AutoDisplayQueueRecovery,
-        VsyncAlignedPacing,
         JitterBuffer,
         SpikeBuffer,
         GradualRelease,
@@ -714,37 +711,4 @@ fn recommended_bitrate_follows_the_draft_and_changes_it_only_when_accepted() {
     editor.apply(RecommendedBitrate, Edit::Activate).unwrap();
     assert_eq!(editor.draft().bitrate_kbps, 10000);
     assert_eq!(s.stream.bitrate_kbps, 31000);
-}
-
-#[test]
-fn vsync_aligned_pacing_needs_a_switch_build_that_includes_it() {
-    let mut settings = Settings::default();
-    let desktop = Capabilities {
-        desktop: true,
-        ..Default::default()
-    };
-    for caps in [Capabilities::default(), desktop] {
-        let shown = cfg!(feature = "switch-display-clock") && !caps.desktop;
-        let mut page = SettingsPage::new(&mut settings, Page::Video, caps);
-        assert_eq!(page.screen().row(VsyncAlignedPacing).is_some(), shown);
-        if !shown {
-            assert_eq!(
-                page.apply(VsyncAlignedPacing, Edit::Toggle(false)),
-                Err(Error::Hidden)
-            );
-            assert!(page.settings().global.vsync_aligned_pacing);
-            continue;
-        }
-        for enabled in [false, true] {
-            page.apply(VsyncAlignedPacing, Edit::Toggle(enabled))
-                .unwrap();
-            // Choosing a performance profile leaves it alone.
-            page.apply(PerformanceProfile, Edit::Select(1)).unwrap();
-            assert_eq!(page.settings().global.vsync_aligned_pacing, enabled);
-            assert_eq!(
-                page.screen().row(VsyncAlignedPacing).unwrap().control,
-                Control::Toggle(enabled)
-            );
-        }
-    }
 }

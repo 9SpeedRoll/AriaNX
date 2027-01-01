@@ -1007,30 +1007,3 @@ fn triple_buffering_is_one_row_that_inverts_the_saved_opt_out() {
         }
     }
 }
-
-#[cfg(feature = "switch-display-clock")]
-#[test]
-fn vsync_help_states_the_settings_default_in_every_language() {
-    use artemis_locale::{on_off, Catalog, APP_LOCALES};
-    let default = artemis_settings::GlobalSettings::DEFAULT_VSYNC_ALIGNED_PACING;
-    let mut h = Harness::new("vsync-default");
-    for (locale, _) in &APP_LOCALES[1..] {
-        let catalog = Catalog::new(locale, "").unwrap();
-        // The saved choice changes the value, never the stated default.
-        for saved in [true, false] {
-            h.s.global.app_locale = (*locale).into();
-            h.s.global.vsync_aligned_pacing = saved;
-            let mut m = h.settings();
-            m.select_tab(0);
-            h.focus(&mut m, VsyncAlignedPacing);
-            let view = m.view();
-            let row = &view.rows[view.selected];
-            assert_eq!(row.value, catalog.frontend(on_off(saved)));
-            let help = catalog
-                .frontend("Default: {}. Applies to all profiles.")
-                .replace("{}", catalog.frontend(on_off(default)));
-            assert_eq!(row.help, help);
-            assert!(*locale == "en-US" || !help.starts_with("Default"));
-        }
-    }
-}
